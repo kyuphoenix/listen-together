@@ -1,0 +1,229 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>一起听 - 同步音乐空间 (Listen Together)</title>
+  <link rel="stylesheet" href="style.css">
+  <!-- 引入 Google Fonts 图标与字体 -->
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Noto+Sans+SC:wght@400;500;600;700&display=swap" rel="stylesheet">
+  <script src="/socket.io/socket.io.js"></script>
+</head>
+<body>
+  <div class="app-container">
+    <!-- 顶部导航栏 -->
+    <header class="app-header">
+      <div class="logo-area">
+        <div class="logo-icon">🎧</div>
+        <div class="logo-text">
+          <h1>一起听</h1>
+          <span class="subtitle">Listen Together · 实时同步音乐空间</span>
+        </div>
+      </div>
+
+      <div class="header-right">
+        <div class="user-profile">
+          <span class="user-avatar" id="headerAvatar">👤</span>
+          <span class="user-name" id="headerUsername">听友</span>
+        </div>
+        <button id="leaveRoomBtn" class="btn btn-outline btn-sm hidden">退出房间</button>
+      </div>
+    </header>
+
+    <!-- 消息浮动提示容器 -->
+    <div id="toastContainer" class="toast-container"></div>
+
+    <!-- 视图 1：大厅（创建房间 / 加入房间 / 活跃房间列表） -->
+    <main id="lobbyView" class="view-panel active-view">
+      <div class="lobby-hero">
+        <h2>和朋友一起实时听歌</h2>
+        <p>创建专属音乐房间，同步播放进度与歌单，随时搜索添加网易云全网歌曲</p>
+      </div>
+
+      <div class="lobby-grid">
+        <!-- 创建房间卡片 -->
+        <div class="card glass-card">
+          <div class="card-header">
+            <span class="icon">✨</span>
+            <h3>创建新房间</h3>
+          </div>
+          <p class="card-desc">生成你的专属音乐房间，邀请好友一同聆听</p>
+          <div class="form-group">
+            <label for="createRoomName">房间名称</label>
+            <input type="text" id="createRoomName" placeholder="例如：深夜治愈放映室" maxlength="20">
+          </div>
+          <div class="form-group">
+            <label for="createNickname">你的昵称</label>
+            <input type="text" id="createNickname" placeholder="输入你的听友昵称" maxlength="12">
+          </div>
+          <button id="createRoomBtn" class="btn btn-primary btn-block">立即创建并进入</button>
+        </div>
+
+        <!-- 加入房间卡片 -->
+        <div class="card glass-card">
+          <div class="card-header">
+            <span class="icon">🚪</span>
+            <h3>加入已有房间</h3>
+          </div>
+          <p class="card-desc">输入房间号即可快速加入，同步当前播放歌单</p>
+          <div class="form-group">
+            <label for="joinRoomId">房间号 (6位代码)</label>
+            <input type="text" id="joinRoomId" placeholder="例如：7A9B2C" maxlength="10" style="text-transform: uppercase;">
+          </div>
+          <div class="form-group">
+            <label for="joinNickname">你的昵称</label>
+            <input type="text" id="joinNickname" placeholder="输入你的听友昵称" maxlength="12">
+          </div>
+          <button id="joinRoomBtn" class="btn btn-secondary btn-block">加入房间</button>
+        </div>
+      </div>
+
+      <!-- 活跃房间列表 -->
+      <section class="active-rooms-section">
+        <div class="section-title-bar">
+          <h3>🔥 活跃房间</h3>
+          <button id="refreshRoomsBtn" class="btn btn-ghost btn-sm">刷新列表</button>
+        </div>
+        <div id="roomsList" class="rooms-grid">
+          <div class="empty-hint">正在加载活跃房间...</div>
+        </div>
+      </section>
+    </main>
+
+    <!-- 视图 2：房间内主视图 -->
+    <main id="roomView" class="view-panel hidden">
+      <!-- 房间顶部信息栏 -->
+      <div class="room-top-bar glass-card">
+        <div class="room-info">
+          <h2 id="roomTitle">音乐房间</h2>
+          <div class="room-badges">
+            <span class="badge badge-code" id="roomIdBadge" title="点击复制房间号">
+              房间号: <strong id="roomDisplayId">------</strong> 📋
+            </span>
+            <span class="badge badge-members" id="memberCountBadge">
+              👥 1 人在线
+            </span>
+            <span class="badge badge-sync" id="syncStatusBadge">
+              🟢 后端时钟同步中
+            </span>
+          </div>
+        </div>
+        <div class="room-actions">
+          <button id="copyInviteBtn" class="btn btn-outline btn-sm">复制邀请链接</button>
+        </div>
+      </div>
+
+      <!-- 浏览器自动播放提示条 -->
+      <div id="autoplayBanner" class="autoplay-banner hidden">
+        <span>🔇 浏览器已静音自动播放，点击开启实时音频伴听：</span>
+        <button id="enableAudioBtn" class="btn btn-primary btn-xs">开启声音 🔊</button>
+      </div>
+
+      <!-- 主工作区：左侧正在播放，右侧歌单与搜索 -->
+      <div class="room-main-layout">
+        <!-- 左侧：播放器与当前歌曲信息 -->
+        <section class="player-column glass-card">
+          <div class="now-playing-visual">
+            <div class="vinyl-wrapper" id="vinylWrapper">
+              <div class="vinyl-disc" id="vinylDisc">
+                <img id="playerCover" src="https://images.unsplash.com/photo-1511671782779-c97d3d27a1d4?w=500&auto=format&fit=crop" alt="封面">
+                <div class="vinyl-center-hole"></div>
+              </div>
+            </div>
+          </div>
+
+          <div class="now-playing-details">
+            <h3 id="playerSongTitle" class="song-title">暂无播放歌曲</h3>
+            <p id="playerArtist" class="song-artist">请在歌单或右侧搜索添加音乐</p>
+            <p id="playerAlbum" class="song-album"></p>
+          </div>
+
+          <!-- 播放进度条 -->
+          <div class="progress-container">
+            <div class="time-label" id="currentTimeLabel">00:00</div>
+            <div class="progress-bar-bg" id="progressBarBg">
+              <div class="progress-bar-fill" id="progressBarFill"></div>
+              <div class="progress-bar-thumb" id="progressBarThumb"></div>
+            </div>
+            <div class="time-label" id="totalTimeLabel">00:00</div>
+          </div>
+
+          <!-- 播放控制台 -->
+          <div class="player-controls">
+            <button id="prevSongBtn" class="ctrl-btn" title="上一首">⏮</button>
+            <button id="playPauseBtn" class="ctrl-btn play-main-btn" title="播放 / 暂停">▶</button>
+            <button id="nextSongBtn" class="ctrl-btn" title="下一首">⏭</button>
+          </div>
+
+          <!-- 音量控制与直链提示 -->
+          <div class="player-footer">
+            <div class="volume-control">
+              <span id="volumeIcon">🔊</span>
+              <input type="range" id="volumeSlider" min="0" max="1" step="0.01" value="0.8">
+            </div>
+            <div class="stream-info" id="streamInfo">
+              <a id="streamUrlLink" href="#" target="_blank" class="stream-link" title="在浏览器新标签页查看当前歌曲音频直链">🔗 歌曲直链</a>
+            </div>
+          </div>
+        </section>
+
+        <!-- 右侧：歌单管理与搜索歌曲标签页 -->
+        <section class="playlist-search-column glass-card">
+          <div class="tab-header">
+            <button class="tab-btn active" id="tabPlaylistBtn">
+              📋 房间歌单 (<span id="playlistCount">0</span>)
+            </button>
+            <button class="tab-btn" id="tabSearchBtn">
+              🔍 搜索网易云音乐
+            </button>
+          </div>
+
+          <!-- 歌单列表内容区 -->
+          <div class="tab-content active" id="tabPlaylistContent">
+            <div class="playlist-toolbar">
+              <span class="hint-text">💡 可点击上下箭头或拖动调整播放顺序</span>
+              <button id="clearFinishedBtn" class="btn btn-ghost btn-xs" style="display:none;">清空</button>
+            </div>
+            <div class="playlist-items" id="playlistContainer">
+              <div class="empty-state">
+                <span class="empty-icon">🎵</span>
+                <p>歌单还是空的</p>
+                <button class="btn btn-secondary btn-sm" id="emptySearchPromptBtn">立即搜索添加歌曲</button>
+              </div>
+            </div>
+          </div>
+
+          <!-- 搜索添加内容区 -->
+          <div class="tab-content" id="tabSearchContent">
+            <div class="search-bar-wrap">
+              <input type="text" id="searchInput" placeholder="搜索歌曲名、歌手、专辑 (如: 周杰伦、海阔天空)...">
+              <button id="searchBtn" class="btn btn-primary">搜索</button>
+            </div>
+            <div class="quick-tags">
+              <span>热搜推荐：</span>
+              <button class="tag-btn" data-query="周杰伦">周杰伦</button>
+              <button class="tag-btn" data-query="海阔天空">海阔天空</button>
+              <button class="tag-btn" data-query="晴天">晴天</button>
+              <button class="tag-btn" data-query="起风了">起风了</button>
+              <button class="tag-btn" data-query="告白气球">告白气球</button>
+            </div>
+            <div class="search-results-list" id="searchResultsContainer">
+              <div class="empty-state">
+                <span class="empty-icon">🔍</span>
+                <p>输入关键词，回车或点击搜索获取网易云音乐歌曲</p>
+              </div>
+            </div>
+          </div>
+        </section>
+      </div>
+    </main>
+
+    <!-- 隐藏的原生音频播放控件 -->
+    <audio id="audioPlayer" preload="auto"></audio>
+  </div>
+
+  <script src="app.js"></script>
+</body>
+</html>
