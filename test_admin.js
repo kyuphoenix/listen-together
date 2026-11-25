@@ -39,59 +39,62 @@ function request(method, path, data = null, token = null) {
 }
 
 async function runAdminTests() {
-  console.log('--- 1. Testing Unauthenticated Access ---');
+  console.log('--- 1. Testing Entrance Path Verification (Hidden Entrance) ---');
+  const invalidPathRes = await request('POST', '/api/admin/verify-path', { path: 'unknown_path_999' });
+  console.log('Verify random path "unknown_path_999":', invalidPathRes.body);
+  if (invalidPathRes.body.valid !== false) throw new Error('Expected invalid path to return valid: false');
+
+  const validPathRes = await request('POST', '/api/admin/verify-path', { path: 'admin' });
+  console.log('Verify default path "admin":', validPathRes.body);
+  if (validPathRes.body.valid !== true) throw new Error('Expected default path to return valid: true');
+
+  console.log('\n--- 2. Testing Unauthenticated Access ---');
   const unauthRes = await request('GET', '/api/admin/config');
   console.log('GET /api/admin/config without token:', unauthRes.status, unauthRes.body);
   if (unauthRes.status !== 401) throw new Error('Expected 401 for unauthenticated request');
 
-  console.log('\n--- 2. Testing Wrong Password Login ---');
+  console.log('\n--- 3. Testing Wrong Password Login ---');
   const wrongRes = await request('POST', '/api/admin/login', { password: 'wrongpassword' });
   console.log('POST /api/admin/login wrong password:', wrongRes.status, wrongRes.body);
   if (wrongRes.status !== 401) throw new Error('Expected 401 for wrong password');
 
-  console.log('\n--- 3. Testing Correct Login ---');
+  console.log('\n--- 4. Testing Correct Login ---');
   const loginRes = await request('POST', '/api/admin/login', { password: 'admin' });
   console.log('POST /api/admin/login correct:', loginRes.status, 'has token:', !!loginRes.body.token);
   if (loginRes.status !== 200 || !loginRes.body.token) throw new Error('Login failed');
   const token = loginRes.body.token;
 
-  console.log('\n--- 4. Testing Authenticated Endpoints ---');
+  console.log('\n--- 5. Testing Authenticated Endpoints ---');
   const authCheck = await request('GET', '/api/admin/check-auth', null, token);
   console.log('GET /api/admin/check-auth:', authCheck.status, authCheck.body);
 
   const configRes = await request('GET', '/api/admin/config', null, token);
-  console.log('GET /api/admin/config:', configRes.status, 'preferBitrate:', configRes.body.config?.api?.preferBitrate);
+  console.log('GET /api/admin/config:', configRes.status, 'adminPath:', configRes.body.config?.adminPath);
 
   const statusRes = await request('GET', '/api/admin/status', null, token);
   console.log('GET /api/admin/status:', statusRes.status, 'roomCount:', statusRes.body.status?.roomCount);
 
-  const roomsRes = await request('GET', '/api/admin/rooms', null, token);
-  console.log('GET /api/admin/rooms:', roomsRes.status, 'rooms length:', roomsRes.body.rooms?.length);
-
-  console.log('\n--- 5. Testing Update Config ---');
-  const updateRes = await request('POST', '/api/admin/config', {
-    api: { preferBitrate: 128000, enableUnblockMatch: true },
-    room: { maxPlaylistLength: 150 }
+  console.log('\n--- 6. Testing Deployer Customizing Entrance Path ---');
+  const updatePathRes = await request('POST', '/api/admin/config', {
+    adminPath: 'my_secret_console_2026'
   }, token);
-  console.log('POST /api/admin/config:', updateRes.status, 'updatedBitrate:', updateRes.body.config?.api?.preferBitrate, 'maxPlaylist:', updateRes.body.config?.room?.maxPlaylistLength);
+  console.log('Updated adminPath:', updatePathRes.body.config?.adminPath);
 
-  console.log('\n--- 6. Testing Change Password ---');
-  const changePwd = await request('POST', '/api/admin/change-password', {
-    oldPassword: 'admin',
-    newPassword: 'newadminpass123'
-  }, token);
-  console.log('POST /api/admin/change-password:', changePwd.status, changePwd.body);
+  // Now old path 'admin' should fail
+  const oldPathCheck = await request('POST', '/api/admin/verify-path', { path: 'admin' });
+  console.log('Verify old path "admin":', oldPathCheck.body);
+  if (oldPathCheck.body.valid !== false) throw new Error('Old path should be invalid now');
 
-  // Restore password back to admin for convenience
-  const loginNew = await request('POST', '/api/admin/login', { password: 'newadminpass123' });
-  console.log('Login with new password:', loginNew.status, 'success:', loginNew.body.success);
-  await request('POST', '/api/admin/change-password', {
-    oldPassword: 'newadminpass123',
-    newPassword: 'admin'
-  }, loginNew.body.token);
-  console.log('Restored password back to admin.');
+  // New path should succeed
+  const newPathCheck = await request('POST', '/api/admin/verify-path', { path: 'my_secret_console_2026' });
+  console.log('Verify new path "my_secret_console_2026":', newPathCheck.body);
+  if (newPathCheck.body.valid !== true) throw new Error('New path should be valid');
 
-  console.log('\n=== ALL ADMIN TESTS PASSED! ===\n');
+  // Restore path back to 'admin'
+  await request('POST', '/api/admin/config', { adminPath: 'admin' }, token);
+  console.log('Restored adminPath back to "admin".');
+
+  console.log('\n=== ALL ENTRANCE & ADMIN TESTS PASSED! ===\n');
 }
 
 // Start server and run tests

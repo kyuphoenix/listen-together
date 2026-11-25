@@ -484,6 +484,13 @@ app.get('/api/stream', async (req, res) => {
 
 // ======================= 管理端鉴权中间件与 REST API =======================
 
+// 验证管理路径有效性（防止公开暴露后台真实路径）
+app.post('/api/admin/verify-path', (req, res) => {
+  const { path: candidatePath } = req.body;
+  const isValid = configService.verifyPath(candidatePath);
+  res.json({ success: true, valid: isValid });
+});
+
 const adminAuthMiddleware = (req, res, next) => {
   const authHeader = req.headers['authorization'] || '';
   const token = authHeader.startsWith('Bearer ')
@@ -791,9 +798,10 @@ io.on('connection', (socket) => {
 });
 
 server.listen(PORT, () => {
+  const currentAdminPath = configService.getRawConfig().adminPath || 'admin';
   console.log(`===============================================`);
   console.log(`🎵 一起听 (Listen Together) 服务已启动!`);
   console.log(`🌐 访问地址: http://localhost:${PORT}`);
-  console.log(`⚙️ 管理后台: http://localhost:${PORT}/#/admin (默认密码: admin)`);
+  console.log(`⚙️ 管理后台: http://localhost:${PORT}/#/${currentAdminPath} (由部署者配置，默认密码: admin)`);
   console.log(`===============================================`);
 });

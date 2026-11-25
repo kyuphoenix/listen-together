@@ -6,6 +6,7 @@ const CONFIG_FILE = path.join(__dirname, '..', 'config.json');
 
 const DEFAULT_CONFIG = {
   adminPassword: process.env.ADMIN_PASSWORD || 'admin',
+  adminPath: process.env.ADMIN_PATH || 'admin', // 部署者可自定义管理后台访问路径，默认 /#/admin
   api: {
     preferBitrate: 320000, // 320kbps
     enableUnblockMatch: true, // 是否开启解灰歌曲智能匹配
@@ -35,10 +36,11 @@ class ConfigService {
         this.config = {
           ...DEFAULT_CONFIG,
           ...parsed,
+          adminPath: parsed.adminPath || DEFAULT_CONFIG.adminPath,
           api: { ...DEFAULT_CONFIG.api, ...(parsed.api || {}) },
           room: { ...DEFAULT_CONFIG.room, ...(parsed.room || {}) }
         };
-        console.log('[ConfigService] Loaded configuration from config.json');
+        console.log(`[ConfigService] Loaded configuration from config.json (adminPath: /#/${this.config.adminPath})`);
       } else {
         this.save();
       }
@@ -56,7 +58,7 @@ class ConfigService {
   }
 
   getPublicConfig() {
-    // 排除敏感字段
+    // 排除敏感字段（adminPassword）
     const { adminPassword, ...safeConfig } = this.config;
     return safeConfig;
   }
@@ -66,6 +68,12 @@ class ConfigService {
   }
 
   updateConfig(updates) {
+    if (updates.adminPath && typeof updates.adminPath === 'string') {
+      const cleanPath = updates.adminPath.trim().replace(/^#?\/?/, '');
+      if (cleanPath) {
+        this.config.adminPath = cleanPath;
+      }
+    }
     if (updates.api) {
       this.config.api = { ...this.config.api, ...updates.api };
     }
@@ -74,6 +82,12 @@ class ConfigService {
     }
     this.save();
     return this.getPublicConfig();
+  }
+
+  verifyPath(candidatePath) {
+    if (!candidatePath) return false;
+    const clean = candidatePath.trim().replace(/^#?\/?/, '');
+    return (this.config.adminPath || 'admin') === clean;
   }
 
   verifyPassword(password) {
@@ -89,14 +103,13 @@ class ConfigService {
     }
     this.config.adminPassword = newPassword;
     this.save();
-    // 清空旧 token
     this.tokens.clear();
     return { success: true, message: '密码修改成功，请重新登录' };
   }
 
   createToken() {
     const token = crypto.randomBytes(32).toString('hex');
-    const expiresAt = Date.now() + 24 * 60 * 60 * 1000; // 24小时有效
+    const expiresAt = Date.now() + 24 * 60 * 60 * 1000;
     this.tokens.set(token, { createdAt: Date.now(), expiresAt });
     return { token, expiresAt };
   }

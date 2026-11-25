@@ -20,7 +20,7 @@ const state = {
 const elements = {
   // 顶栏
   brandLogo: document.getElementById('brandLogo'),
-  navAdminBtn: document.getElementById('navAdminBtn'),
+  cfgAdminPath: document.getElementById('cfgAdminPath'),
   userProfileArea: document.getElementById('userProfileArea'),
   headerAvatar: document.getElementById('headerAvatar'),
   headerUsername: document.getElementById('headerUsername'),
@@ -124,35 +124,51 @@ function init() {
 }
 
 /**
- * 客户端 Hash 路由解析
+ * 客户端 Hash 路由解析（管理后台入口由部署者配置，不暴露在前台）
  */
-function handleRoute() {
+async function handleRoute() {
   const hash = window.location.hash || '#/';
   console.log('[Route] Current hash:', hash);
 
-  if (hash.startsWith('#/admin')) {
-    // 隐藏前台视图，切换到后台管理视图
-    elements.lobbyView.classList.add('hidden');
-    elements.roomView.classList.add('hidden');
-    elements.adminView.classList.remove('hidden');
-    elements.leaveRoomBtn.classList.add('hidden');
+  const candidatePath = hash.replace(/^#\/?/, '').trim();
 
-    checkAdminAuth();
-  } else {
-    // 前台正常路由
-    elements.adminView.classList.add('hidden');
-    if (state.currentRoomId) {
-      switchView('room');
-    } else {
-      switchView('lobby');
-      const urlParams = new URLSearchParams(window.location.search);
-      const roomParam = urlParams.get('room');
-      if (roomParam) {
-        elements.joinRoomId.value = roomParam.toUpperCase();
-        joinRoom(roomParam.toUpperCase());
-      } else {
-        loadActiveRooms();
+  // 若访问了非空 hash 路径，向后端验证是否为部署者配置的管理后台入口
+  if (candidatePath && !candidatePath.startsWith('room=')) {
+    try {
+      const verifyRes = await fetch('/api/admin/verify-path', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ path: candidatePath })
+      });
+      const verifyData = await verifyRes.json();
+      if (verifyData.valid) {
+        // 验证为部署者配置的管理入口，进入管理后台视图
+        elements.lobbyView.classList.add('hidden');
+        elements.roomView.classList.add('hidden');
+        elements.adminView.classList.remove('hidden');
+        elements.leaveRoomBtn.classList.add('hidden');
+
+        checkAdminAuth();
+        return;
       }
+    } catch (e) {
+      console.warn('[Route] verify-path error:', e);
+    }
+  }
+
+  // 前台正常路由（未匹配后台路径时保持隐藏）
+  elements.adminView.classList.add('hidden');
+  if (state.currentRoomId) {
+    switchView('room');
+  } else {
+    switchView('lobby');
+    const urlParams = new URLSearchParams(window.location.search);
+    const roomParam = urlParams.get('room');
+    if (roomParam) {
+      elements.joinRoomId.value = roomParam.toUpperCase();
+      joinRoom(roomParam.toUpperCase());
+    } else {
+      loadActiveRooms();
     }
   }
 }
@@ -886,7 +902,9 @@ function setupAdminListeners() {
 
   // 保存 API 与服务配置
   elements.saveConfigBtn.addEventListener('click', async () => {
+    const newAdminPath = elements.cfgAdminPath ? elements.cfgAdminPath.value.trim().replace(/^#?\/?/, '') : '';
     const payload = {
+      adminPath: newAdminPath || 'admin',
       api: {
         preferBitrate: parseInt(elements.cfgPreferBitrate.value),
         enableUnblockMatch: elements.cfgEnableUnblock.checked,
@@ -908,6 +926,9 @@ function setupAdminListeners() {
       const data = await res.json();
       if (data.success) {
         showToast('系统配置已成功保存并即时生效', 'success');
+        if (newAdminPath) {
+          window.location.hash = '#/' + newAdminPath;
+        }
       } else {
         showToast(`保存失败: ${data.message}`, 'error');
       }
@@ -1058,6 +1079,9 @@ async function loadAdminDashboardData() {
     const dataCfg = await resCfg.json();
     if (dataCfg.success && dataCfg.config) {
       const cfg = dataCfg.config;
+      if (elements.cfgAdminPath) {
+        elements.cfgAdminPath.value = cfg.adminPath || 'admin';
+      }
       elements.cfgPreferBitrate.value = cfg.api?.preferBitrate || 320000;
       elements.cfgEnableUnblock.checked = cfg.api?.enableUnblockMatch !== false;
       elements.cfgCookie.value = cfg.api?.cookie || '';
