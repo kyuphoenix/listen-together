@@ -2,8 +2,10 @@ const express = require('express');
 const http = require('http');
 const https = require('https');
 const path = require('path');
+const os = require('os');
 const { Server } = require('socket.io');
 const neteaseService = require('./services/neteaseApi');
+const configService = require('./services/configService');
 
 const app = express();
 const server = http.createServer(app);
@@ -136,6 +138,11 @@ class RoomManager {
     const room = this.getRoom(roomId);
     if (!room) throw new Error('房间不存在');
 
+    const maxLen = configService.getRawConfig().room?.maxPlaylistLength || 100;
+    if (room.playlist.length >= maxLen) {
+      throw new Error(`歌单已达到最大上限（${maxLen}首）`);
+    }
+
     // 向API获取歌曲直链
     console.log(`[NeteaseAPI] Fetching direct URL for song: ${songData.name} (ID: ${songData.id})`);
     const urlResult = await neteaseService.getSongUrl(songData.id);
@@ -171,9 +178,6 @@ class RoomManager {
 
   /**
    * 调整歌单顺序
-   * @param {string} roomId 
-   * @param {number} fromIndex 
-   * @param {number} toIndex 
    */
   reorderPlaylist(roomId, fromIndex, toIndex) {
     const room = this.getRoom(roomId);
@@ -282,7 +286,7 @@ class RoomManager {
 
     let nextIndex = room.currentIndex + direction;
     if (nextIndex >= room.playlist.length) {
-      nextIndex = 0; // 列表循环
+      nextIndex = 0;
     } else if (nextIndex < 0) {
       nextIndex = room.playlist.length - 1;
     }
@@ -291,6 +295,29 @@ class RoomManager {
     room.currentSeconds = 0;
     room.isPlaying = true;
     room.lastUpdateTimestamp = Date.now();
+    return room;
+  }
+
+  /**
+   * 解散房间（管理端操作）
+   */
+  dissolveRoom(roomId) {
+    const room = this.getRoom(roomId);
+    if (!room) return false;
+    this.rooms.delete(room.id);
+    return true;
+  }
+
+  /**
+   * 清空房间歌单（管理端操作）
+   */
+  clearRoomPlaylist(roomId) {
+    const room = this.getRoom(roomId);
+    if (!room) return null;
+    room.playlist = [];
+    room.currentIndex = -1;
+    room.currentSeconds = 0;
+    room.isPlaying = false;
     return room;
   }
 
@@ -312,21 +339,18 @@ class RoomManager {
 
         // 播放结束判定
         if (room.currentSeconds >= currentSong.duration) {
-          // 自动播放下一首
           if (room.playlist.length > 1) {
             room.currentIndex = (room.currentIndex + 1) % room.playlist.length;
           }
           room.currentSeconds = 0;
           room.lastUpdateTimestamp = Date.now();
 
-          // 歌曲切换广播全量状态
           io.to(`room:${roomId}`).emit('room_state', this.getRoomState(room));
           io.to(`room:${roomId}`).emit('song_changed', {
             currentIndex: room.currentIndex,
             currentSong: room.playlist[room.currentIndex]
           });
         } else {
-          // 下发当前房间播放的音乐秒数和同步数据
           io.to(`room:${roomId}`).emit('playback_sync', {
             songUid: currentSong.uid,
             songId: currentSong.id,
@@ -343,8 +367,9 @@ class RoomManager {
 
 const roomManager = new RoomManager();
 
-// 创建默认体验房间（添加经典歌曲起风了）
-const initialRoom = roomManager.createRoom('🎵 默认音乐大厅', '系统');
+// 创建默认体验房间
+const defaultRoomName = configService.getRawConfig().room?.defaultRoomName || '🎵 默认音乐大厅';
+const initialRoom = roomManager.createRoom(defaultRoomName, '系统');
 neteaseService.searchSongs('起风了 买辣椒也用券', 1).then(async res => {
   if (res.songs && res.songs.length > 0) {
     try {
@@ -356,7 +381,7 @@ neteaseService.searchSongs('起风了 买辣椒也用券', 1).then(async res => 
   }
 }).catch(e => console.warn('[Init] Search default song failed:', e.message));
 
-// ======================= REST API =======================
+// ======================= REST API (公共) =======================
 
 // 房间列表
 app.get('/api/rooms', (req, res) => {
@@ -387,7 +412,7 @@ app.get('/api/song/url', async (req, res) => {
   res.json(result);
 });
 
-// 音频流代理服务（支持 HTTP Range 206 分段播放与跨域，解决浏览器防盗链/Referer/跨域问题）
+// 音频流代理服务
 app.get('/api/stream', async (req, res) => {
   try {
     const { id, url: customUrl } = req.query;
@@ -417,7 +442,6 @@ app.get('/api/stream', async (req, res) => {
 
       const client = streamUrl.startsWith('https') ? https : http;
       const proxyReq = client.get(streamUrl, { headers }, (proxyRes) => {
-        // 重定向跟随
         if ([301, 302, 307, 308].includes(proxyRes.statusCode) && proxyRes.headers.location) {
           return fetchStream(proxyRes.headers.location, redirectCount + 1);
         }
@@ -458,6 +482,134 @@ app.get('/api/stream', async (req, res) => {
   }
 });
 
+// ======================= 管理端鉴权中间件与 REST API =======================
+
+const adminAuthMiddleware = (req, res, next) => {
+  const authHeader = req.headers['authorization'] || '';
+  const token = authHeader.startsWith('Bearer ')
+    ? authHeader.slice(7).trim()
+    : (req.headers['x-admin-token'] || req.query.token);
+
+  if (!configService.validateToken(token)) {
+    return res.status(401).json({ success: false, message: '管理鉴权失败，请先登录' });
+  }
+  next();
+};
+
+// 管理员登录
+app.post('/api/admin/login', (req, res) => {
+  const { password } = req.body;
+  if (!password) {
+    return res.status(400).json({ success: false, message: '请输入管理员密码' });
+  }
+
+  if (!configService.verifyPassword(password)) {
+    return res.status(401).json({ success: false, message: '密码错误，拒绝访问' });
+  }
+
+  const { token, expiresAt } = configService.createToken();
+  res.json({
+    success: true,
+    message: '登录成功',
+    token,
+    expiresAt
+  });
+});
+
+// 检查管理登录态有效性
+app.get('/api/admin/check-auth', adminAuthMiddleware, (req, res) => {
+  res.json({ success: true, authenticated: true });
+});
+
+// 退出登录
+app.post('/api/admin/logout', (req, res) => {
+  const authHeader = req.headers['authorization'] || '';
+  const token = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : req.headers['x-admin-token'];
+  configService.revokeToken(token);
+  res.json({ success: true, message: '已注销' });
+});
+
+// 获取可配置项
+app.get('/api/admin/config', adminAuthMiddleware, (req, res) => {
+  res.json({ success: true, config: configService.getPublicConfig() });
+});
+
+// 更新可配置项
+app.post('/api/admin/config', adminAuthMiddleware, (req, res) => {
+  const updated = configService.updateConfig(req.body);
+  res.json({ success: true, message: '配置已更新保存', config: updated });
+});
+
+// 修改管理员密码
+app.post('/api/admin/change-password', adminAuthMiddleware, (req, res) => {
+  const { oldPassword, newPassword } = req.body;
+  const result = configService.changePassword(oldPassword, newPassword);
+  res.status(result.success ? 200 : 400).json(result);
+});
+
+// 管理端：获取全量房间深度详情与成员列表
+app.get('/api/admin/rooms', adminAuthMiddleware, (req, res) => {
+  const roomsDetails = [];
+  for (const [id, room] of roomManager.rooms.entries()) {
+    roomsDetails.push(roomManager.getRoomState(room));
+  }
+  res.json({ success: true, rooms: roomsDetails });
+});
+
+// 管理端：解散指定房间
+app.delete('/api/admin/rooms/:id', adminAuthMiddleware, (req, res) => {
+  const roomId = req.params.id;
+  const room = roomManager.getRoom(roomId);
+  if (!room) {
+    return res.status(404).json({ success: false, message: '房间不存在' });
+  }
+
+  io.to(`room:${room.id}`).emit('system_notice', { message: '房间已被管理员解散' });
+  io.to(`room:${room.id}`).emit('room_dissolved');
+  roomManager.dissolveRoom(room.id);
+  io.emit('rooms_updated', roomManager.listRooms());
+
+  res.json({ success: true, message: `房间 ${room.id} 已解散` });
+});
+
+// 管理端：清空指定房间歌单
+app.post('/api/admin/rooms/:id/clear', adminAuthMiddleware, (req, res) => {
+  const roomId = req.params.id;
+  const room = roomManager.clearRoomPlaylist(roomId);
+  if (!room) {
+    return res.status(404).json({ success: false, message: '房间不存在' });
+  }
+
+  io.to(`room:${room.id}`).emit('room_state', roomManager.getRoomState(room));
+  io.to(`room:${room.id}`).emit('system_notice', { message: '歌单已被管理员清空' });
+
+  res.json({ success: true, message: `房间 ${room.id} 歌单已清空` });
+});
+
+// 管理端：系统运行状态
+app.get('/api/admin/status', adminAuthMiddleware, (req, res) => {
+  let totalMembers = 0;
+  for (const r of roomManager.rooms.values()) {
+    totalMembers += r.members.size;
+  }
+
+  res.json({
+    success: true,
+    status: {
+      uptimeSeconds: Math.floor(process.uptime()),
+      nodeVersion: process.version,
+      platform: `${os.type()} ${os.arch()}`,
+      memory: {
+        rssMB: (process.memoryUsage().rss / 1024 / 1024).toFixed(1),
+        heapUsedMB: (process.memoryUsage().heapUsed / 1024 / 1024).toFixed(1),
+        heapTotalMB: (process.memoryUsage().heapTotal / 1024 / 1024).toFixed(1)
+      },
+      roomCount: roomManager.rooms.size,
+      onlineMembers: totalMembers
+    }
+  });
+});
+
 // ======================= WebSocket (Socket.IO) =======================
 
 io.on('connection', (socket) => {
@@ -474,7 +626,6 @@ io.on('connection', (socket) => {
       socket.join(`room:${room.id}`);
       roomManager.addMember(room.id, socket.id, username);
 
-      // 下发当前房间最新完整状态（包含歌单、当前歌曲、直链、播放秒数）
       socket.emit('joined_room_success', { roomId: room.id });
       io.to(`room:${room.id}`).emit('room_state', roomManager.getRoomState(room));
       io.to(`room:${room.id}`).emit('system_notice', {
@@ -643,5 +794,6 @@ server.listen(PORT, () => {
   console.log(`===============================================`);
   console.log(`🎵 一起听 (Listen Together) 服务已启动!`);
   console.log(`🌐 访问地址: http://localhost:${PORT}`);
+  console.log(`⚙️ 管理后台: http://localhost:${PORT}/#/admin (默认密码: admin)`);
   console.log(`===============================================`);
 });

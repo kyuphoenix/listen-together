@@ -12,12 +12,16 @@ const state = {
   isSeekingLocally: false,
   pendingSeekTime: 0,
   lastSeekTimestamp: 0,
-  usingStreamProxy: false
+  usingStreamProxy: false,
+  adminToken: localStorage.getItem('admin_token') || sessionStorage.getItem('admin_token') || null
 };
 
 // DOM 元素引用
 const elements = {
   // 顶栏
+  brandLogo: document.getElementById('brandLogo'),
+  navAdminBtn: document.getElementById('navAdminBtn'),
+  userProfileArea: document.getElementById('userProfileArea'),
   headerAvatar: document.getElementById('headerAvatar'),
   headerUsername: document.getElementById('headerUsername'),
   leaveRoomBtn: document.getElementById('leaveRoomBtn'),
@@ -75,32 +79,81 @@ const elements = {
   // 搜索相关
   searchInput: document.getElementById('searchInput'),
   searchBtn: document.getElementById('searchBtn'),
-  searchResultsContainer: document.getElementById('searchResultsContainer')
+  searchResultsContainer: document.getElementById('searchResultsContainer'),
+
+  // 管理后台视图
+  adminView: document.getElementById('adminView'),
+  adminLoginBox: document.getElementById('adminLoginBox'),
+  adminPasswordInput: document.getElementById('adminPasswordInput'),
+  adminLoginBtn: document.getElementById('adminLoginBtn'),
+  adminDashboardBox: document.getElementById('adminDashboardBox'),
+  adminStatusPills: document.getElementById('adminStatusPills'),
+  adminLogoutBtn: document.getElementById('adminLogoutBtn'),
+  cfgPreferBitrate: document.getElementById('cfgPreferBitrate'),
+  cfgEnableUnblock: document.getElementById('cfgEnableUnblock'),
+  cfgCookie: document.getElementById('cfgCookie'),
+  cfgCustomApi: document.getElementById('cfgCustomApi'),
+  cfgDefaultRoomName: document.getElementById('cfgDefaultRoomName'),
+  cfgMaxPlaylist: document.getElementById('cfgMaxPlaylist'),
+  saveConfigBtn: document.getElementById('saveConfigBtn'),
+  refreshAdminRoomsBtn: document.getElementById('refreshAdminRoomsBtn'),
+  adminRoomsTableContainer: document.getElementById('adminRoomsTableContainer'),
+  oldAdminPwd: document.getElementById('oldAdminPwd'),
+  newAdminPwd: document.getElementById('newAdminPwd'),
+  confirmNewAdminPwd: document.getElementById('confirmNewAdminPwd'),
+  changePwdBtn: document.getElementById('changePwdBtn')
 };
 
 // ==================== 初始化与连接 ====================
 
 function init() {
-  // 设置用户名展示
   elements.headerUsername.textContent = state.username;
   elements.createNickname.value = state.username;
   elements.joinNickname.value = state.username;
 
-  // 初始化 Socket.IO
   state.socket = io();
 
   setupSocketListeners();
   setupUIEventListeners();
   setupAudioPlayer();
+  setupAdminListeners();
 
-  // 检查 URL 中是否有房间参数直接进入
-  const urlParams = new URLSearchParams(window.location.search);
-  const roomParam = urlParams.get('room');
-  if (roomParam) {
-    elements.joinRoomId.value = roomParam.toUpperCase();
-    joinRoom(roomParam.toUpperCase());
+  // 监听 Hash 路由变化，支持 /#/admin
+  window.addEventListener('hashchange', handleRoute);
+  handleRoute();
+}
+
+/**
+ * 客户端 Hash 路由解析
+ */
+function handleRoute() {
+  const hash = window.location.hash || '#/';
+  console.log('[Route] Current hash:', hash);
+
+  if (hash.startsWith('#/admin')) {
+    // 隐藏前台视图，切换到后台管理视图
+    elements.lobbyView.classList.add('hidden');
+    elements.roomView.classList.add('hidden');
+    elements.adminView.classList.remove('hidden');
+    elements.leaveRoomBtn.classList.add('hidden');
+
+    checkAdminAuth();
   } else {
-    loadActiveRooms();
+    // 前台正常路由
+    elements.adminView.classList.add('hidden');
+    if (state.currentRoomId) {
+      switchView('room');
+    } else {
+      switchView('lobby');
+      const urlParams = new URLSearchParams(window.location.search);
+      const roomParam = urlParams.get('room');
+      if (roomParam) {
+        elements.joinRoomId.value = roomParam.toUpperCase();
+        joinRoom(roomParam.toUpperCase());
+      } else {
+        loadActiveRooms();
+      }
+    }
   }
 }
 
@@ -113,7 +166,6 @@ function setupSocketListeners() {
     console.log('[Socket] Connected to server:', socket.id);
   });
 
-  // 加入房间成功
   socket.on('joined_room_success', ({ roomId }) => {
     state.currentRoomId = roomId;
     switchView('room');
@@ -121,7 +173,6 @@ function setupSocketListeners() {
     showToast(`成功加入房间 ${roomId}`, 'success');
   });
 
-  // 创建房间成功
   socket.on('created_room_success', ({ roomId }) => {
     state.currentRoomId = roomId;
     switchView('room');
@@ -129,36 +180,40 @@ function setupSocketListeners() {
     showToast(`房间创建成功！房间号: ${roomId}`, 'success');
   });
 
-  // 收到房间全量状态（歌单、当前歌曲、秒数、播放状态）
   socket.on('room_state', (roomState) => {
-    console.log('[Socket] Received room_state:', roomState);
     state.roomState = roomState;
     renderRoomState(roomState);
   });
 
-  // 收到后端时钟的播放秒数同步广播
   socket.on('playback_sync', (syncData) => {
     handlePlaybackSync(syncData);
   });
 
-  // 歌曲切换广播
   socket.on('song_changed', ({ currentIndex, currentSong }) => {
     showToast(`🎵 开始播放：《${currentSong.name}》`, 'info');
   });
 
-  // 系统通知
   socket.on('system_notice', ({ message }) => {
     showToast(message, 'info');
   });
 
-  // 错误提示
   socket.on('error_message', ({ message }) => {
     showToast(message, 'error');
   });
 
-  // 大厅房间更新广播
+  socket.on('room_dissolved', () => {
+    showToast('当前房间已被管理员解散', 'error');
+    state.currentRoomId = null;
+    state.roomState = null;
+    elements.audioPlayer.pause();
+    elements.audioPlayer.src = '';
+    updateUrlRoom(null);
+    switchView('lobby');
+    loadActiveRooms();
+  });
+
   socket.on('rooms_updated', (rooms) => {
-    if (!state.currentRoomId) {
+    if (!state.currentRoomId && !window.location.hash.startsWith('#/admin')) {
       renderActiveRooms(rooms);
     }
   });
@@ -167,12 +222,14 @@ function setupSocketListeners() {
 // ==================== UI 事件监听绑定 ====================
 
 function setupUIEventListeners() {
-  // 任何页面点击均尝试激活用户手势（接触音频自动播放限制）
   document.addEventListener('click', () => {
     unlockAudio();
   }, { once: false });
 
-  // 昵称变动保存
+  elements.brandLogo.addEventListener('click', () => {
+    window.location.hash = '#/';
+  });
+
   const saveNickname = (name) => {
     if (name && name.trim()) {
       state.username = name.trim();
@@ -184,7 +241,6 @@ function setupUIEventListeners() {
   elements.createNickname.addEventListener('change', (e) => saveNickname(e.target.value));
   elements.joinNickname.addEventListener('change', (e) => saveNickname(e.target.value));
 
-  // 创建房间
   elements.createRoomBtn.addEventListener('click', () => {
     unlockAudio();
     saveNickname(elements.createNickname.value);
@@ -195,7 +251,6 @@ function setupUIEventListeners() {
     });
   });
 
-  // 加入房间
   elements.joinRoomBtn.addEventListener('click', () => {
     unlockAudio();
     saveNickname(elements.joinNickname.value);
@@ -206,7 +261,6 @@ function setupUIEventListeners() {
     joinRoom(roomId);
   });
 
-  // 退出房间
   elements.leaveRoomBtn.addEventListener('click', () => {
     if (confirm('确定要退出当前房间吗？')) {
       state.socket.emit('leave_room');
@@ -220,10 +274,8 @@ function setupUIEventListeners() {
     }
   });
 
-  // 刷新大厅房间
   elements.refreshRoomsBtn.addEventListener('click', loadActiveRooms);
 
-  // 复制房间号与邀请链接
   elements.roomIdBadge.addEventListener('click', () => {
     if (state.currentRoomId) {
       navigator.clipboard.writeText(state.currentRoomId);
@@ -239,7 +291,6 @@ function setupUIEventListeners() {
     }
   });
 
-  // 启用自动播放音频横幅
   elements.enableAudioBtn.addEventListener('click', (e) => {
     e.stopPropagation();
     state.audioUnlocked = true;
@@ -247,7 +298,6 @@ function setupUIEventListeners() {
     elements.audioPlayer.play().catch(e => console.warn('Unlock audio play error:', e));
   });
 
-  // 播放器控制按钮：优先保证本地声音发声，再同步全房间
   elements.playPauseBtn.addEventListener('click', (e) => {
     e.stopPropagation();
     if (!state.roomState || !state.roomState.currentSong) {
@@ -256,7 +306,6 @@ function setupUIEventListeners() {
 
     const audio = elements.audioPlayer;
 
-    // 如果服务端在播放，但本地由于浏览器限制处于暂停状态，点击优先唤醒本地播放
     if (state.roomState.isPlaying && audio.paused) {
       unlockAudio();
       audio.play().then(() => {
@@ -266,7 +315,6 @@ function setupUIEventListeners() {
       return;
     }
 
-    // 正常切换房间播放/暂停
     const targetState = !state.roomState.isPlaying;
     if (targetState) {
       unlockAudio();
@@ -300,13 +348,11 @@ function setupUIEventListeners() {
     });
   });
 
-  // 音量控制
   elements.volumeSlider.addEventListener('input', (e) => {
     const val = parseFloat(e.target.value);
     elements.audioPlayer.volume = val;
   });
 
-  // 进度条拖拽/点击快进快退（同步给房间所有人）
   elements.progressBarBg.addEventListener('click', (e) => {
     if (!state.roomState || !state.roomState.currentSong) return;
     const rect = elements.progressBarBg.getBoundingClientRect();
@@ -328,7 +374,6 @@ function setupUIEventListeners() {
     }, 600);
   });
 
-  // 标签页切换
   elements.tabPlaylistBtn.addEventListener('click', () => {
     elements.tabPlaylistBtn.classList.add('active');
     elements.tabSearchBtn.classList.remove('active');
@@ -348,13 +393,11 @@ function setupUIEventListeners() {
     elements.searchInput.focus();
   });
 
-  // 搜索输入与回车
   elements.searchBtn.addEventListener('click', performSearch);
   elements.searchInput.addEventListener('keydown', (e) => {
     if (e.key === 'Enter') performSearch();
   });
 
-  // 热搜标签点击
   document.querySelectorAll('.tag-btn').forEach(btn => {
     btn.addEventListener('click', () => {
       elements.searchInput.value = btn.dataset.query;
@@ -388,14 +431,12 @@ function setupAudioPlayer() {
   const audio = elements.audioPlayer;
   audio.volume = parseFloat(elements.volumeSlider.value);
 
-  // 本地音频播放进度实时更新进度条
   audio.addEventListener('timeupdate', () => {
     if (!state.isSeekingLocally && state.roomState && state.roomState.currentSong) {
       updateProgressBar(audio.currentTime, state.roomState.currentSong.duration);
     }
   });
 
-  // 当音频元数据加载完毕后，安全恢复待跳转秒数
   const onMetadataLoaded = () => {
     if (state.pendingSeekTime > 0) {
       console.log(`[Audio] Loaded metadata, applying pending seek to ${state.pendingSeekTime}s`);
@@ -410,7 +451,6 @@ function setupAudioPlayer() {
   audio.addEventListener('loadedmetadata', onMetadataLoaded);
   audio.addEventListener('canplay', onMetadataLoaded);
 
-  // 当音频遇到网络或直链解析错误时，自动尝试通过服务端代理通道播放
   audio.addEventListener('error', (e) => {
     console.warn('[Audio] Playback error encountered on src:', audio.src, audio.error);
     const currentSong = state.roomState?.currentSong;
@@ -430,9 +470,6 @@ function setupAudioPlayer() {
   });
 }
 
-/**
- * 接收后端时钟下发的播放秒数同步（防频繁重复 seek 导致的卡顿与缓冲死循环）
- */
 function handlePlaybackSync({ songUid, songId, currentSeconds, duration, isPlaying }) {
   if (!state.roomState) return;
 
@@ -443,10 +480,6 @@ function handlePlaybackSync({ songUid, songId, currentSeconds, duration, isPlayi
   const currentSong = state.roomState.currentSong;
 
   if (currentSong && currentSong.uid === songUid) {
-    // 检查是否满足校准条件：
-    // 1. readyState >= 2 (音频已成功加载并缓冲可播放数据)
-    // 2. 当前没有在进行拖拽或快进
-    // 3. 距离上次 seek 已经过去至少 3 秒，避免频繁重新触发缓冲
     const isReady = audio.readyState >= 2;
     const isNotSeeking = !audio.seeking && !state.isSeekingLocally;
     const seekCooldown = Date.now() - state.lastSeekTimestamp > 3000;
@@ -459,7 +492,6 @@ function handlePlaybackSync({ songUid, songId, currentSeconds, duration, isPlayi
       audio.currentTime = currentSeconds;
     }
 
-    // 同步播放与暂停状态
     if (isPlaying && audio.paused && state.audioUnlocked) {
       audio.play().catch(() => {
         elements.autoplayBanner.classList.remove('hidden');
@@ -469,7 +501,6 @@ function handlePlaybackSync({ songUid, songId, currentSeconds, duration, isPlayi
     }
   }
 
-  // 更新进度条和黑胶旋转动效
   if (!state.isSeekingLocally) {
     const displaySeconds = audio.currentTime > 0 ? audio.currentTime : currentSeconds;
     updateProgressBar(displaySeconds, duration || (currentSong ? currentSong.duration : 0));
@@ -477,9 +508,6 @@ function handlePlaybackSync({ songUid, songId, currentSeconds, duration, isPlayi
   updateVinylAnimation(isPlaying);
 }
 
-/**
- * 渲染全量房间状态（歌单、当前歌曲、直链、播放器）
- */
 function renderRoomState(room) {
   elements.roomTitle.textContent = room.name;
   elements.roomDisplayId.textContent = room.id;
@@ -495,7 +523,6 @@ function renderRoomState(room) {
     elements.playerAlbum.textContent = currentSong.album ? `专辑: ${currentSong.album}` : '';
     elements.playerCover.src = currentSong.cover || 'https://images.unsplash.com/photo-1511671782779-c97d3d27a1d4?w=500&auto=format&fit=crop';
     
-    // 直链展示
     if (currentSong.url) {
       elements.streamUrlLink.href = currentSong.url;
       elements.streamUrlLink.classList.remove('hidden');
@@ -503,7 +530,6 @@ function renderRoomState(room) {
       elements.streamUrlLink.classList.add('hidden');
     }
 
-    // 检查 audio src 是否需要切换
     if (audio.dataset.uid !== currentSong.uid) {
       console.log(`[Audio] Switching song to: ${currentSong.name}`);
       audio.dataset.uid = currentSong.uid;
@@ -511,7 +537,6 @@ function renderRoomState(room) {
       state.pendingSeekTime = room.currentSeconds || 0;
       state.lastSeekTimestamp = Date.now();
 
-      // 设置播放源（若直链可用先用直链，否则用代理通道）
       audio.src = currentSong.url || currentSong.streamUrl || `/api/stream?id=${currentSong.id}`;
       audio.load();
 
@@ -523,7 +548,6 @@ function renderRoomState(room) {
         });
       }
     } else {
-      // 歌曲相同，平滑更新状态
       if (room.isPlaying && audio.paused && state.audioUnlocked) {
         audio.play().catch(() => elements.autoplayBanner.classList.remove('hidden'));
       } else if (!room.isPlaying && !audio.paused) {
@@ -536,7 +560,6 @@ function renderRoomState(room) {
     elements.playPauseBtn.textContent = room.isPlaying ? '⏸' : '▶';
     updateVinylAnimation(room.isPlaying);
   } else {
-    // 歌单为空时重置
     elements.playerSongTitle.textContent = '暂无播放歌曲';
     elements.playerArtist.textContent = '请在右侧搜索并添加歌曲到歌单';
     elements.playerAlbum.textContent = '';
@@ -550,13 +573,9 @@ function renderRoomState(room) {
     updateVinylAnimation(false);
   }
 
-  // 渲染歌单列表
   renderPlaylist(room.playlist, room.currentIndex);
 }
 
-/**
- * 渲染歌单（包含拖拽排序与上下移动控制）
- */
 function renderPlaylist(playlist, currentIndex) {
   const container = elements.playlistContainer;
   container.innerHTML = '';
@@ -606,7 +625,6 @@ function renderPlaylist(playlist, currentIndex) {
       </div>
     `;
 
-    // 上移按钮
     item.querySelector('.move-up').addEventListener('click', (e) => {
       e.stopPropagation();
       if (idx > 0) {
@@ -614,7 +632,6 @@ function renderPlaylist(playlist, currentIndex) {
       }
     });
 
-    // 下移按钮
     item.querySelector('.move-down').addEventListener('click', (e) => {
       e.stopPropagation();
       if (idx < playlist.length - 1) {
@@ -622,7 +639,6 @@ function renderPlaylist(playlist, currentIndex) {
       }
     });
 
-    // 播放该首歌曲
     item.querySelector('.play-this-btn')?.addEventListener('click', (e) => {
       e.stopPropagation();
       unlockAudio();
@@ -633,7 +649,6 @@ function renderPlaylist(playlist, currentIndex) {
       });
     });
 
-    // 移除歌曲
     item.querySelector('.remove-btn').addEventListener('click', (e) => {
       e.stopPropagation();
       state.socket.emit('remove_song', {
@@ -643,7 +658,6 @@ function renderPlaylist(playlist, currentIndex) {
       });
     });
 
-    // 拖拽排序事件 (Drag & Drop)
     item.addEventListener('dragstart', (e) => {
       draggedItemIndex = idx;
       item.classList.add('dragging');
@@ -677,9 +691,6 @@ function renderPlaylist(playlist, currentIndex) {
   });
 }
 
-/**
- * 调整歌单顺序并上报给后端
- */
 function reorderPlaylist(fromIndex, toIndex) {
   if (!state.currentRoomId) return;
   state.socket.emit('reorder_playlist', {
@@ -830,6 +841,314 @@ function renderActiveRooms(rooms) {
 
     container.appendChild(card);
   });
+}
+
+// ==================== 管理后台 (/#/admin) 逻辑与鉴权 ====================
+
+function setupAdminListeners() {
+  // 管理员登录操作
+  elements.adminLoginBtn.addEventListener('click', performAdminLogin);
+  elements.adminPasswordInput.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') performAdminLogin();
+  });
+
+  // 管理员退出
+  elements.adminLogoutBtn.addEventListener('click', () => {
+    fetch('/api/admin/logout', {
+      method: 'POST',
+      headers: { 'Authorization': `Bearer ${state.adminToken}` }
+    }).finally(() => {
+      state.adminToken = null;
+      localStorage.removeItem('admin_token');
+      sessionStorage.removeItem('admin_token');
+      elements.adminDashboardBox.classList.add('hidden');
+      elements.adminLoginBox.classList.remove('hidden');
+      showToast('管理员已安全退出', 'info');
+    });
+  });
+
+  // 管理后台选项卡切换
+  document.querySelectorAll('.admin-tab-btn').forEach(btn => {
+    btn.addEventListener('click', () => {
+      document.querySelectorAll('.admin-tab-btn').forEach(b => b.classList.remove('active'));
+      document.querySelectorAll('.admin-tab-panel').forEach(p => p.classList.remove('active'));
+
+      btn.classList.add('active');
+      const tabKey = btn.dataset.tab;
+      if (tabKey === 'config') document.getElementById('adminTabConfig').classList.add('active');
+      if (tabKey === 'rooms') {
+        document.getElementById('adminTabRooms').classList.add('active');
+        loadAdminRooms();
+      }
+      if (tabKey === 'security') document.getElementById('adminTabSecurity').classList.add('active');
+    });
+  });
+
+  // 保存 API 与服务配置
+  elements.saveConfigBtn.addEventListener('click', async () => {
+    const payload = {
+      api: {
+        preferBitrate: parseInt(elements.cfgPreferBitrate.value),
+        enableUnblockMatch: elements.cfgEnableUnblock.checked,
+        cookie: elements.cfgCookie.value.trim(),
+        customApiUrl: elements.cfgCustomApi.value.trim()
+      },
+      room: {
+        defaultRoomName: elements.cfgDefaultRoomName.value.trim() || '🎵 默认音乐大厅',
+        maxPlaylistLength: parseInt(elements.cfgMaxPlaylist.value) || 100
+      }
+    };
+
+    try {
+      const res = await adminFetch('/api/admin/config', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload)
+      });
+      const data = await res.json();
+      if (data.success) {
+        showToast('系统配置已成功保存并即时生效', 'success');
+      } else {
+        showToast(`保存失败: ${data.message}`, 'error');
+      }
+    } catch (e) {
+      showToast('保存配置网络异常', 'error');
+    }
+  });
+
+  // 刷新管理端房间列表
+  elements.refreshAdminRoomsBtn.addEventListener('click', loadAdminRooms);
+
+  // 修改管理员密码
+  elements.changePwdBtn.addEventListener('click', async () => {
+    const oldPassword = elements.oldAdminPwd.value.trim();
+    const newPassword = elements.newAdminPwd.value.trim();
+    const confirmPwd = elements.confirmNewAdminPwd.value.trim();
+
+    if (!oldPassword || !newPassword) {
+      return showToast('请输入完整密码信息', 'error');
+    }
+    if (newPassword !== confirmPwd) {
+      return showToast('两次输入的新密码不一致', 'error');
+    }
+
+    try {
+      const res = await adminFetch('/api/admin/change-password', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ oldPassword, newPassword })
+      });
+      const data = await res.json();
+      if (data.success) {
+        showToast('密码修改成功，请重新登录', 'success');
+        elements.adminLogoutBtn.click();
+      } else {
+        showToast(`修改失败: ${data.message}`, 'error');
+      }
+    } catch (e) {
+      showToast('修改密码请求失败', 'error');
+    }
+  });
+}
+
+/**
+ * 封装带鉴权 Token 的 Fetch
+ */
+async function adminFetch(url, options = {}) {
+  const headers = options.headers || {};
+  headers['Authorization'] = `Bearer ${state.adminToken}`;
+  options.headers = headers;
+  const res = await fetch(url, options);
+  if (res.status === 401) {
+    // Token 失效，强制返回登录
+    state.adminToken = null;
+    localStorage.removeItem('admin_token');
+    sessionStorage.removeItem('admin_token');
+    elements.adminDashboardBox.classList.add('hidden');
+    elements.adminLoginBox.classList.remove('hidden');
+    showToast('登录鉴权已过期，请重新登录', 'error');
+    throw new Error('Unauthorized');
+  }
+  return res;
+}
+
+/**
+ * 登录鉴权
+ */
+async function performAdminLogin() {
+  const password = elements.adminPasswordInput.value.trim();
+  if (!password) return showToast('请输入管理员密码', 'error');
+
+  try {
+    const res = await fetch('/api/admin/login', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ password })
+    });
+    const data = await res.json();
+    if (data.success && data.token) {
+      state.adminToken = data.token;
+      localStorage.setItem('admin_token', data.token);
+      sessionStorage.setItem('admin_token', data.token);
+      elements.adminPasswordInput.value = '';
+      showToast('管理员身份验证成功！', 'success');
+      checkAdminAuth();
+    } else {
+      showToast(data.message || '密码错误', 'error');
+    }
+  } catch (e) {
+    showToast('登录请求失败', 'error');
+  }
+}
+
+/**
+ * 检查管理后台鉴权状态并加载面板
+ */
+async function checkAdminAuth() {
+  if (!state.adminToken) {
+    elements.adminLoginBox.classList.remove('hidden');
+    elements.adminDashboardBox.classList.add('hidden');
+    return;
+  }
+
+  try {
+    const res = await fetch('/api/admin/check-auth', {
+      headers: { 'Authorization': `Bearer ${state.adminToken}` }
+    });
+    if (res.ok) {
+      elements.adminLoginBox.classList.add('hidden');
+      elements.adminDashboardBox.classList.remove('hidden');
+      loadAdminDashboardData();
+    } else {
+      state.adminToken = null;
+      localStorage.removeItem('admin_token');
+      sessionStorage.removeItem('admin_token');
+      elements.adminLoginBox.classList.remove('hidden');
+      elements.adminDashboardBox.classList.add('hidden');
+    }
+  } catch (e) {
+    elements.adminLoginBox.classList.remove('hidden');
+    elements.adminDashboardBox.classList.add('hidden');
+  }
+}
+
+/**
+ * 加载管理面板数据（配置与系统状态）
+ */
+async function loadAdminDashboardData() {
+  // 加载系统状态
+  try {
+    const resStatus = await adminFetch('/api/admin/status');
+    const dataStatus = await resStatus.json();
+    if (dataStatus.success) {
+      const s = dataStatus.status;
+      elements.adminStatusPills.innerHTML = `
+        <span class="badge badge-sync">⏱ 运行: ${Math.floor(s.uptimeSeconds / 60)} 分钟</span>
+        <span class="badge badge-members">👥 在线: ${s.onlineMembers} 人</span>
+        <span class="badge badge-code">🏠 房间: ${s.roomCount} 个</span>
+        <span class="badge badge-outline">💾 内存: ${s.memory.rssMB} MB</span>
+        <span class="badge badge-outline">⚡ Node: ${s.nodeVersion}</span>
+      `;
+    }
+  } catch (e) {}
+
+  // 加载系统与API配置
+  try {
+    const resCfg = await adminFetch('/api/admin/config');
+    const dataCfg = await resCfg.json();
+    if (dataCfg.success && dataCfg.config) {
+      const cfg = dataCfg.config;
+      elements.cfgPreferBitrate.value = cfg.api?.preferBitrate || 320000;
+      elements.cfgEnableUnblock.checked = cfg.api?.enableUnblockMatch !== false;
+      elements.cfgCookie.value = cfg.api?.cookie || '';
+      elements.cfgCustomApi.value = cfg.api?.customApiUrl || '';
+      elements.cfgDefaultRoomName.value = cfg.room?.defaultRoomName || '🎵 默认音乐大厅';
+      elements.cfgMaxPlaylist.value = cfg.room?.maxPlaylistLength || 100;
+    }
+  } catch (e) {}
+}
+
+/**
+ * 加载活跃房间深度管理数据
+ */
+async function loadAdminRooms() {
+  const container = elements.adminRoomsTableContainer;
+  container.innerHTML = `<div class="empty-hint">正在加载全量房间数据...</div>`;
+
+  try {
+    const res = await adminFetch('/api/admin/rooms');
+    const data = await res.json();
+    if (!data.success || !data.rooms || data.rooms.length === 0) {
+      container.innerHTML = `<div class="empty-hint">当前系统无活跃房间</div>`;
+      return;
+    }
+
+    let html = `
+      <table class="admin-table">
+        <thead>
+          <tr>
+            <th>房间ID</th>
+            <th>房间名称</th>
+            <th>在线人数</th>
+            <th>歌单歌曲数</th>
+            <th>当前播放</th>
+            <th>状态</th>
+            <th>管理操作</th>
+          </tr>
+        </thead>
+        <tbody>
+    `;
+
+    data.rooms.forEach(r => {
+      const currentName = r.currentSong ? `${r.currentSong.name} (${formatTime(r.currentSeconds)}/${formatTime(r.currentSong.duration)})` : '未播放';
+      const statusBadge = r.isPlaying ? '<span class="action-badge" style="background:#10b981;color:#fff;">播放中</span>' : '<span class="action-badge" style="background:#6b7280;color:#fff;">暂停中</span>';
+
+      html += `
+        <tr>
+          <td><strong>${r.id}</strong></td>
+          <td>${escapeHtml(r.name)}</td>
+          <td>${r.memberCount} 人</td>
+          <td>${r.playlist.length} 首</td>
+          <td title="${r.currentSong?.artists || ''}">${escapeHtml(currentName)}</td>
+          <td>${statusBadge}</td>
+          <td>
+            <button class="btn btn-outline btn-xs btn-clear-room" data-id="${r.id}" style="margin-right:6px;">清空歌单</button>
+            <button class="btn btn-outline btn-xs btn-dissolve-room" data-id="${r.id}" style="color:#ef4444;border-color:rgba(239,68,68,0.4);">解散</button>
+          </td>
+        </tr>
+      `;
+    });
+
+    html += `</tbody></table>`;
+    container.innerHTML = html;
+
+    // 绑定管理操作按钮事件
+    container.querySelectorAll('.btn-clear-room').forEach(btn => {
+      btn.addEventListener('click', async () => {
+        const roomId = btn.dataset.id;
+        if (confirm(`确认清空房间 ${roomId} 的歌单吗？`)) {
+          const res = await adminFetch(`/api/admin/rooms/${roomId}/clear`, { method: 'POST' });
+          const data = await res.json();
+          showToast(data.message, data.success ? 'success' : 'error');
+          loadAdminRooms();
+        }
+      });
+    });
+
+    container.querySelectorAll('.btn-dissolve-room').forEach(btn => {
+      btn.addEventListener('click', async () => {
+        const roomId = btn.dataset.id;
+        if (confirm(`确认解散房间 ${roomId} 吗？房内所有听友将被移出。`)) {
+          const res = await adminFetch(`/api/admin/rooms/${roomId}`, { method: 'DELETE' });
+          const data = await res.json();
+          showToast(data.message, data.success ? 'success' : 'error');
+          loadAdminRooms();
+        }
+      });
+    });
+  } catch (e) {
+    container.innerHTML = `<div class="empty-hint">加载房间数据失败</div>`;
+  }
 }
 
 // ==================== 辅助函数 ====================

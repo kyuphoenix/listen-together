@@ -6,7 +6,6 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>一起听 - 同步音乐空间 (Listen Together)</title>
   <link rel="stylesheet" href="style.css">
-  <!-- 引入 Google Fonts 图标与字体 -->
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Noto+Sans+SC:wght@400;500;600;700&display=swap" rel="stylesheet">
@@ -16,7 +15,7 @@
   <div class="app-container">
     <!-- 顶部导航栏 -->
     <header class="app-header">
-      <div class="logo-area">
+      <div class="logo-area" id="brandLogo" style="cursor: pointer;">
         <div class="logo-icon">🎧</div>
         <div class="logo-text">
           <h1>一起听</h1>
@@ -25,7 +24,8 @@
       </div>
 
       <div class="header-right">
-        <div class="user-profile">
+        <a href="#/admin" class="btn btn-outline btn-xs" id="navAdminBtn">⚙️ 管理后台</a>
+        <div class="user-profile" id="userProfileArea">
           <span class="user-avatar" id="headerAvatar">👤</span>
           <span class="user-name" id="headerUsername">听友</span>
         </div>
@@ -185,7 +185,6 @@
           <div class="tab-content active" id="tabPlaylistContent">
             <div class="playlist-toolbar">
               <span class="hint-text">💡 可点击上下箭头或拖动调整播放顺序</span>
-              <button id="clearFinishedBtn" class="btn btn-ghost btn-xs" style="display:none;">清空</button>
             </div>
             <div class="playlist-items" id="playlistContainer">
               <div class="empty-state">
@@ -218,6 +217,140 @@
             </div>
           </div>
         </section>
+      </div>
+    </main>
+
+    <!-- 视图 3：/#/admin 管理控制台视图 -->
+    <main id="adminView" class="view-panel hidden">
+      <!-- 1. 管理员登录卡片 (未鉴权时显示) -->
+      <div id="adminLoginBox" class="admin-login-wrapper">
+        <div class="card glass-card admin-login-card">
+          <div class="card-header">
+            <span class="icon">🔐</span>
+            <h3>管理员鉴权登录</h3>
+          </div>
+          <p class="card-desc">访问管理后台需要管理员密钥凭据</p>
+          <div class="form-group">
+            <label for="adminPasswordInput">管理员密码</label>
+            <input type="password" id="adminPasswordInput" placeholder="输入管理员密码 (默认: admin)" class="admin-input">
+          </div>
+          <div class="admin-login-actions">
+            <button id="adminLoginBtn" class="btn btn-primary btn-block">安全验证并登入</button>
+            <a href="#/" class="btn btn-ghost btn-block" style="margin-top: 8px;">返回音乐前台</a>
+          </div>
+        </div>
+      </div>
+
+      <!-- 2. 管理员主控制面板 (已鉴权时显示) -->
+      <div id="adminDashboardBox" class="admin-dashboard hidden">
+        <div class="admin-top-bar glass-card">
+          <div class="admin-header-title">
+            <h2>⚙️ 系统与 API 管理后台</h2>
+            <div class="admin-status-pills" id="adminStatusPills">
+              <span class="badge badge-sync">正在获取系统状态...</span>
+            </div>
+          </div>
+          <div class="admin-top-actions">
+            <a href="#/" class="btn btn-outline btn-sm">🎧 返回听歌大厅</a>
+            <button id="adminLogoutBtn" class="btn btn-secondary btn-sm">退出登录</button>
+          </div>
+        </div>
+
+        <!-- 管理选项卡 -->
+        <div class="admin-tabs-bar">
+          <button class="admin-tab-btn active" data-tab="config">⚙️ API 与服务配置</button>
+          <button class="admin-tab-btn" data-tab="rooms">🏠 活跃房间管理</button>
+          <button class="admin-tab-btn" data-tab="security">🔑 密码与安全</button>
+        </div>
+
+        <!-- 选项卡 1：API 与系统配置 -->
+        <div class="admin-tab-panel active" id="adminTabConfig">
+          <div class="glass-card">
+            <h3 class="panel-section-title">网易云音乐 API 配置</h3>
+            <div class="admin-grid-2">
+              <div class="form-group">
+                <label for="cfgPreferBitrate">音频偏好码率</label>
+                <select id="cfgPreferBitrate" class="admin-select">
+                  <option value="320000">320kbps (极高品质 / exhigh)</option>
+                  <option value="128000">128kbps (标准品质 / standard)</option>
+                  <option value="999000">999kbps (无损品质 / lossless)</option>
+                </select>
+                <small class="form-hint">解析直链时优先请求的码率音质</small>
+              </div>
+              <div class="form-group">
+                <label for="cfgEnableUnblock">灰色/VIP歌曲解灰智能匹配</label>
+                <div class="toggle-switch-wrapper">
+                  <input type="checkbox" id="cfgEnableUnblock" checked>
+                  <label for="cfgEnableUnblock" class="toggle-label">启用 song_url_match 自动解灰</label>
+                </div>
+                <small class="form-hint">当歌曲为VIP专享或无版权时自动匹配高可用音源</small>
+              </div>
+            </div>
+
+            <div class="form-group" style="margin-top: 14px;">
+              <label for="cfgCookie">网易云账号 Cookie (可选)</label>
+              <textarea id="cfgCookie" rows="3" class="admin-textarea" placeholder="填写 MUSIC_U 或完整 Cookie，可解锁账号 VIP 高清音质与云盘资源..."></textarea>
+              <small class="form-hint">可选配置，用于支持带登录态调用网易云音乐接口</small>
+            </div>
+
+            <div class="form-group">
+              <label for="cfgCustomApi">外部自定义 API 地址 (可选)</label>
+              <input type="text" id="cfgCustomApi" placeholder="留空则使用内置模块，或填 http://your-api-host:3000">
+              <small class="form-hint">若有自建独立部署的网易云 API 镜像服务可在此指定</small>
+            </div>
+
+            <h3 class="panel-section-title" style="margin-top: 24px;">房间与广播参数配置</h3>
+            <div class="admin-grid-2">
+              <div class="form-group">
+                <label for="cfgDefaultRoomName">默认房间初始名称</label>
+                <input type="text" id="cfgDefaultRoomName" placeholder="🎵 默认音乐大厅">
+              </div>
+              <div class="form-group">
+                <label for="cfgMaxPlaylist">单房间歌单容量上限 (首)</label>
+                <input type="number" id="cfgMaxPlaylist" min="10" max="500" value="100">
+              </div>
+            </div>
+
+            <div style="margin-top: 24px; text-align: right;">
+              <button id="saveConfigBtn" class="btn btn-primary">💾 保存并应用配置</button>
+            </div>
+          </div>
+        </div>
+
+        <!-- 选项卡 2：活跃房间监控与管理 -->
+        <div class="admin-tab-panel" id="adminTabRooms">
+          <div class="glass-card">
+            <div class="section-title-bar">
+              <h3 class="panel-section-title">实时活跃房间监控</h3>
+              <button id="refreshAdminRoomsBtn" class="btn btn-outline btn-sm">刷新房间数据</button>
+            </div>
+            <div id="adminRoomsTableContainer" class="admin-table-container">
+              <div class="empty-hint">加载房间数据中...</div>
+            </div>
+          </div>
+        </div>
+
+        <!-- 选项卡 3：管理员密码修改 -->
+        <div class="admin-tab-panel" id="adminTabSecurity">
+          <div class="glass-card" style="max-width: 500px; margin: 0 auto;">
+            <h3 class="panel-section-title">修改管理员密码</h3>
+            <div class="form-group">
+              <label for="oldAdminPwd">原密码</label>
+              <input type="password" id="oldAdminPwd" placeholder="输入当前管理密码">
+            </div>
+            <div class="form-group">
+              <label for="newAdminPwd">新密码</label>
+              <input type="password" id="newAdminPwd" placeholder="输入新密码 (至少4位)">
+            </div>
+            <div class="form-group">
+              <label for="confirmNewAdminPwd">确认新密码</label>
+              <input type="password" id="confirmNewAdminPwd" placeholder="再次输入新密码">
+            </div>
+            <div style="margin-top: 20px;">
+              <button id="changePwdBtn" class="btn btn-primary btn-block">确认修改密码</button>
+            </div>
+          </div>
+        </div>
       </div>
     </main>
 
