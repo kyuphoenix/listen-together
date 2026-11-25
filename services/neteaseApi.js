@@ -64,6 +64,7 @@ class NeteaseService {
    */
   async getSongUrl(songId, br = 320000) {
     try {
+      // 1. 尝试直接通过官方 song_url 接口获取高品质播放直链
       const res = await api.song_url({
         id: songId,
         br
@@ -72,7 +73,6 @@ class NeteaseService {
       const data = res.body?.data?.[0];
       let url = data?.url || null;
 
-      // 如果直链存在但是是 http 协议，可保留或使用
       if (url) {
         return {
           success: true,
@@ -83,8 +83,26 @@ class NeteaseService {
         };
       }
 
-      // 如果没有返回直链（部分版权限制），尝试外链地址回退
-      const fallbackUrl = `https://music.126.net/song/media/outer/url?id=${songId}.mp3`;
+      // 2. 若返回为空（通常为VIP专享或版权灰色歌曲），调用内置解灰 match 工具匹配高可用直链
+      console.log(`[NeteaseService] song_url is null for id ${songId}, trying song_url_match...`);
+      try {
+        const matchRes = await api.song_url_match({ id: songId });
+        const matchedUrl = matchRes.body?.data || matchRes.body?.proxyUrl;
+        if (matchedUrl) {
+          console.log(`[NeteaseService] song_url_match succeeded for id ${songId}`);
+          return {
+            success: true,
+            url: matchedUrl,
+            isMatched: true,
+            type: 'mp3'
+          };
+        }
+      } catch (matchErr) {
+        console.warn(`[NeteaseService] song_url_match failed for id ${songId}:`, matchErr.message);
+      }
+
+      // 3. 兜底回退至网易云官方外链 (music.163.com)
+      const fallbackUrl = `http://music.163.com/song/media/outer/url?id=${songId}.mp3`;
       return {
         success: true,
         url: fallbackUrl,
@@ -93,10 +111,9 @@ class NeteaseService {
       };
     } catch (err) {
       console.error(`[NeteaseService] getSongUrl error for id ${songId}:`, err);
-      // 降级使用外链
       return {
         success: true,
-        url: `https://music.126.net/song/media/outer/url?id=${songId}.mp3`,
+        url: `http://music.163.com/song/media/outer/url?id=${songId}.mp3`,
         isFallback: true,
         type: 'mp3'
       };

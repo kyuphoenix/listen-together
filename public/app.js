@@ -9,7 +9,10 @@ const state = {
   roomState: null,
   username: localStorage.getItem('listen_username') || `听友_${Math.floor(1000 + Math.random() * 9000)}`,
   audioUnlocked: false,
-  isSeekingLocally: false
+  isSeekingLocally: false,
+  pendingSeekTime: 0,
+  lastSeekTimestamp: 0,
+  usingStreamProxy: false
 };
 
 // DOM 元素引用
@@ -164,6 +167,11 @@ function setupSocketListeners() {
 // ==================== UI 事件监听绑定 ====================
 
 function setupUIEventListeners() {
+  // 任何页面点击均尝试激活用户手势（接触音频自动播放限制）
+  document.addEventListener('click', () => {
+    unlockAudio();
+  }, { once: false });
+
   // 昵称变动保存
   const saveNickname = (name) => {
     if (name && name.trim()) {
@@ -178,6 +186,7 @@ function setupUIEventListeners() {
 
   // 创建房间
   elements.createRoomBtn.addEventListener('click', () => {
+    unlockAudio();
     saveNickname(elements.createNickname.value);
     const roomName = elements.createRoomName.value.trim();
     state.socket.emit('create_room', {
@@ -188,6 +197,7 @@ function setupUIEventListeners() {
 
   // 加入房间
   elements.joinRoomBtn.addEventListener('click', () => {
+    unlockAudio();
     saveNickname(elements.joinNickname.value);
     const roomId = elements.joinRoomId.value.trim().toUpperCase();
     if (!roomId) {
@@ -229,19 +239,42 @@ function setupUIEventListeners() {
     }
   });
 
-  // 启用自动播放音频
-  elements.enableAudioBtn.addEventListener('click', () => {
+  // 启用自动播放音频横幅
+  elements.enableAudioBtn.addEventListener('click', (e) => {
+    e.stopPropagation();
     state.audioUnlocked = true;
     elements.autoplayBanner.classList.add('hidden');
     elements.audioPlayer.play().catch(e => console.warn('Unlock audio play error:', e));
   });
 
-  // 播放器控制按钮
-  elements.playPauseBtn.addEventListener('click', () => {
+  // 播放器控制按钮：优先保证本地声音发声，再同步全房间
+  elements.playPauseBtn.addEventListener('click', (e) => {
+    e.stopPropagation();
     if (!state.roomState || !state.roomState.currentSong) {
-      return showToast('当前歌单为空，请先添加歌曲', 'info');
+      return showToast('当前歌单为空，请先搜索添加歌曲', 'info');
     }
+
+    const audio = elements.audioPlayer;
+
+    // 如果服务端在播放，但本地由于浏览器限制处于暂停状态，点击优先唤醒本地播放
+    if (state.roomState.isPlaying && audio.paused) {
+      unlockAudio();
+      audio.play().then(() => {
+        elements.autoplayBanner.classList.add('hidden');
+        elements.playPauseBtn.textContent = '⏸';
+      }).catch(err => console.warn('Play attempt failed:', err));
+      return;
+    }
+
+    // 正常切换房间播放/暂停
     const targetState = !state.roomState.isPlaying;
+    if (targetState) {
+      unlockAudio();
+      audio.play().catch(() => {});
+    } else {
+      audio.pause();
+    }
+
     state.socket.emit('toggle_playback', {
       roomId: state.currentRoomId,
       isPlaying: targetState,
@@ -280,11 +313,19 @@ function setupUIEventListeners() {
     const ratio = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
     const targetSeconds = Math.round(ratio * (state.roomState.currentSong.duration || 0));
 
+    state.isSeekingLocally = true;
+    state.lastSeekTimestamp = Date.now();
+    elements.audioPlayer.currentTime = targetSeconds;
+
     state.socket.emit('seek_playback', {
       roomId: state.currentRoomId,
       seconds: targetSeconds,
       username: state.username
     });
+
+    setTimeout(() => {
+      state.isSeekingLocally = false;
+    }, 600);
   });
 
   // 标签页切换
@@ -322,6 +363,18 @@ function setupUIEventListeners() {
   });
 }
 
+function unlockAudio() {
+  if (!state.audioUnlocked) {
+    state.audioUnlocked = true;
+    const audio = elements.audioPlayer;
+    if (audio.src && state.roomState && state.roomState.isPlaying && audio.paused) {
+      audio.play().then(() => {
+        elements.autoplayBanner.classList.add('hidden');
+      }).catch(() => {});
+    }
+  }
+}
+
 function joinRoom(roomId) {
   state.socket.emit('join_room', {
     roomId,
@@ -335,57 +388,92 @@ function setupAudioPlayer() {
   const audio = elements.audioPlayer;
   audio.volume = parseFloat(elements.volumeSlider.value);
 
-  // 本地音频正常进度时也可以微调本地进度条展示
+  // 本地音频播放进度实时更新进度条
   audio.addEventListener('timeupdate', () => {
     if (!state.isSeekingLocally && state.roomState && state.roomState.currentSong) {
       updateProgressBar(audio.currentTime, state.roomState.currentSong.duration);
     }
   });
 
-  // 音频播放失败（如浏览器限制自动播放）处理
+  // 当音频元数据加载完毕后，安全恢复待跳转秒数
+  const onMetadataLoaded = () => {
+    if (state.pendingSeekTime > 0) {
+      console.log(`[Audio] Loaded metadata, applying pending seek to ${state.pendingSeekTime}s`);
+      try {
+        audio.currentTime = state.pendingSeekTime;
+      } catch (e) {
+        console.warn('Set currentTime on loadedmetadata error:', e);
+      }
+      state.pendingSeekTime = 0;
+    }
+  };
+  audio.addEventListener('loadedmetadata', onMetadataLoaded);
+  audio.addEventListener('canplay', onMetadataLoaded);
+
+  // 当音频遇到网络或直链解析错误时，自动尝试通过服务端代理通道播放
   audio.addEventListener('error', (e) => {
-    console.warn('[Audio] Playback error or stalled:', audio.error);
+    console.warn('[Audio] Playback error encountered on src:', audio.src, audio.error);
+    const currentSong = state.roomState?.currentSong;
+    if (currentSong && !state.usingStreamProxy) {
+      console.log('[Audio] Switching to backend proxy stream for song:', currentSong.name);
+      state.usingStreamProxy = true;
+      const proxyUrl = currentSong.streamUrl || `/api/stream?id=${currentSong.id}`;
+      audio.src = proxyUrl;
+      audio.load();
+      if (state.roomState.isPlaying) {
+        audio.play().catch(() => elements.autoplayBanner.classList.remove('hidden'));
+      }
+      showToast('直链访问受阻，已无缝切换至高可用代理通道', 'info');
+    } else if (currentSong && state.usingStreamProxy) {
+      showToast(`《${currentSong.name}》因版权或资源原因无法播放，建议切歌`, 'error');
+    }
   });
 }
 
 /**
- * 接收后端时钟下发的播放秒数同步
+ * 接收后端时钟下发的播放秒数同步（防频繁重复 seek 导致的卡顿与缓冲死循环）
  */
 function handlePlaybackSync({ songUid, songId, currentSeconds, duration, isPlaying }) {
   if (!state.roomState) return;
 
-  // 更新房间状态中的秒数
   state.roomState.currentSeconds = currentSeconds;
   state.roomState.isPlaying = isPlaying;
 
   const audio = elements.audioPlayer;
-
-  // 检查是否在播放同一首歌
   const currentSong = state.roomState.currentSong;
+
   if (currentSong && currentSong.uid === songUid) {
-    // 若客户端时间与服务端下发秒数偏差大于 1.2 秒，则进行平滑校准
+    // 检查是否满足校准条件：
+    // 1. readyState >= 2 (音频已成功加载并缓冲可播放数据)
+    // 2. 当前没有在进行拖拽或快进
+    // 3. 距离上次 seek 已经过去至少 3 秒，避免频繁重新触发缓冲
+    const isReady = audio.readyState >= 2;
+    const isNotSeeking = !audio.seeking && !state.isSeekingLocally;
+    const seekCooldown = Date.now() - state.lastSeekTimestamp > 3000;
+
     const drift = Math.abs(audio.currentTime - currentSeconds);
-    if (drift > 1.2) {
+
+    if (isReady && isNotSeeking && seekCooldown && drift > 2.5) {
       console.log(`[Sync] Audio time drift (${drift.toFixed(2)}s) detected, syncing to ${currentSeconds}s`);
+      state.lastSeekTimestamp = Date.now();
       audio.currentTime = currentSeconds;
     }
 
     // 同步播放与暂停状态
-    if (isPlaying && audio.paused) {
-      const playPromise = audio.play();
-      if (playPromise !== undefined) {
-        playPromise.catch(() => {
-          // 浏览器策略阻断了自动播放，提示用户点击开启声音
-          elements.autoplayBanner.classList.remove('hidden');
-        });
-      }
+    if (isPlaying && audio.paused && state.audioUnlocked) {
+      audio.play().catch(() => {
+        elements.autoplayBanner.classList.remove('hidden');
+      });
     } else if (!isPlaying && !audio.paused) {
       audio.pause();
     }
   }
 
   // 更新进度条和黑胶旋转动效
-  updateProgressBar(currentSeconds, duration || (currentSong ? currentSong.duration : 0));
+  if (!state.isSeekingLocally) {
+    const displaySeconds = audio.currentTime > 0 ? audio.currentTime : currentSeconds;
+    updateProgressBar(displaySeconds, duration || (currentSong ? currentSong.duration : 0));
+  }
   updateVinylAnimation(isPlaying);
 }
 
@@ -402,7 +490,6 @@ function renderRoomState(room) {
   const audio = elements.audioPlayer;
 
   if (currentSong) {
-    // 渲染歌曲基本信息
     elements.playerSongTitle.textContent = currentSong.name;
     elements.playerArtist.textContent = currentSong.artists;
     elements.playerAlbum.textContent = currentSong.album ? `专辑: ${currentSong.album}` : '';
@@ -418,30 +505,34 @@ function renderRoomState(room) {
 
     // 检查 audio src 是否需要切换
     if (audio.dataset.uid !== currentSong.uid) {
-      console.log(`[Audio] Switching source to: ${currentSong.name} (${currentSong.url})`);
+      console.log(`[Audio] Switching song to: ${currentSong.name}`);
       audio.dataset.uid = currentSong.uid;
-      audio.src = currentSong.url;
-      audio.currentTime = room.currentSeconds || 0;
+      state.usingStreamProxy = false;
+      state.pendingSeekTime = room.currentSeconds || 0;
+      state.lastSeekTimestamp = Date.now();
+
+      // 设置播放源（若直链可用先用直链，否则用代理通道）
+      audio.src = currentSong.url || currentSong.streamUrl || `/api/stream?id=${currentSong.id}`;
+      audio.load();
 
       if (room.isPlaying) {
-        audio.play().catch(() => {
+        audio.play().then(() => {
+          elements.autoplayBanner.classList.add('hidden');
+        }).catch(() => {
           elements.autoplayBanner.classList.remove('hidden');
         });
       }
     } else {
-      // 歌曲相同，校准秒数与状态
-      const drift = Math.abs(audio.currentTime - room.currentSeconds);
-      if (drift > 1.2) {
-        audio.currentTime = room.currentSeconds;
-      }
-      if (room.isPlaying && audio.paused) {
+      // 歌曲相同，平滑更新状态
+      if (room.isPlaying && audio.paused && state.audioUnlocked) {
         audio.play().catch(() => elements.autoplayBanner.classList.remove('hidden'));
       } else if (!room.isPlaying && !audio.paused) {
         audio.pause();
       }
     }
 
-    updateProgressBar(room.currentSeconds, currentSong.duration);
+    const currentDisplayTime = audio.currentTime > 0 ? audio.currentTime : (room.currentSeconds || 0);
+    updateProgressBar(currentDisplayTime, currentSong.duration);
     elements.playPauseBtn.textContent = room.isPlaying ? '⏸' : '▶';
     updateVinylAnimation(room.isPlaying);
   } else {
@@ -534,6 +625,7 @@ function renderPlaylist(playlist, currentIndex) {
     // 播放该首歌曲
     item.querySelector('.play-this-btn')?.addEventListener('click', (e) => {
       e.stopPropagation();
+      unlockAudio();
       state.socket.emit('play_song_at', {
         roomId: state.currentRoomId,
         index: idx,
@@ -660,6 +752,7 @@ function renderSearchResults(songs) {
 
     const addBtn = item.querySelector('.add-song-btn');
     addBtn.addEventListener('click', () => {
+      unlockAudio();
       addBtn.disabled = true;
       addBtn.textContent = '获取直链中...';
 
@@ -730,6 +823,7 @@ function renderActiveRooms(rooms) {
     `;
 
     card.addEventListener('click', () => {
+      unlockAudio();
       elements.joinRoomId.value = r.id;
       joinRoom(r.id);
     });

@@ -1,5 +1,6 @@
 const express = require('express');
 const http = require('http');
+const https = require('https');
 const path = require('path');
 const { Server } = require('socket.io');
 const neteaseService = require('./services/neteaseApi');
@@ -99,7 +100,6 @@ class RoomManager {
         const member = room.members.get(socketId);
         room.members.delete(socketId);
         console.log(`[RoomManager] User ${member.username} left room ${roomId}`);
-        // 如果房间空了超过10分钟可以回收，此处保持活跃房间方便测试
         return { room, member };
       }
     }
@@ -149,7 +149,9 @@ class RoomManager {
       cover: songData.cover,
       duration: songData.duration || 180,
       url: urlResult.url,
+      streamUrl: `/api/stream?id=${songData.id}`,
       isFallback: !!urlResult.isFallback,
+      isMatched: !!urlResult.isMatched,
       addedBy: username,
       addedAt: Date.now()
     };
@@ -212,7 +214,6 @@ class RoomManager {
       room.isPlaying = false;
       room.currentSeconds = 0;
     } else if (isCurrentPlaying) {
-      // 如果删除的是当前播放的，播放当前位置的下一首（若到底则循环到第0首）
       if (room.currentIndex >= room.playlist.length) {
         room.currentIndex = 0;
       }
@@ -342,10 +343,9 @@ class RoomManager {
 
 const roomManager = new RoomManager();
 
-// 创建一个初始房间供用户快速体验
+// 创建默认体验房间（添加经典歌曲起风了）
 const initialRoom = roomManager.createRoom('🎵 默认音乐大厅', '系统');
-// 添加一首默认示例歌曲（海阔天空）
-neteaseService.searchSongs('海阔天空 Beyond', 1).then(async res => {
+neteaseService.searchSongs('起风了 买辣椒也用券', 1).then(async res => {
   if (res.songs && res.songs.length > 0) {
     try {
       await roomManager.addSong(initialRoom.id, res.songs[0], '系统');
@@ -387,6 +387,77 @@ app.get('/api/song/url', async (req, res) => {
   res.json(result);
 });
 
+// 音频流代理服务（支持 HTTP Range 206 分段播放与跨域，解决浏览器防盗链/Referer/跨域问题）
+app.get('/api/stream', async (req, res) => {
+  try {
+    const { id, url: customUrl } = req.query;
+    let targetUrl = customUrl;
+
+    if (!targetUrl && id) {
+      const songInfo = await neteaseService.getSongUrl(id);
+      targetUrl = songInfo.url;
+    }
+
+    if (!targetUrl) {
+      return res.status(404).send('Audio stream not found');
+    }
+
+    const headers = {
+      'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
+      'Accept': '*/*'
+    };
+    if (req.headers.range) {
+      headers['Range'] = req.headers.range;
+    }
+
+    const fetchStream = (streamUrl, redirectCount = 0) => {
+      if (redirectCount > 5) {
+        return res.status(502).send('Too many redirects');
+      }
+
+      const client = streamUrl.startsWith('https') ? https : http;
+      const proxyReq = client.get(streamUrl, { headers }, (proxyRes) => {
+        // 重定向跟随
+        if ([301, 302, 307, 308].includes(proxyRes.statusCode) && proxyRes.headers.location) {
+          return fetchStream(proxyRes.headers.location, redirectCount + 1);
+        }
+
+        const responseHeaders = {
+          'Content-Type': proxyRes.headers['content-type'] || 'audio/mpeg',
+          'Accept-Ranges': 'bytes',
+          'Access-Control-Allow-Origin': '*',
+          'Access-Control-Allow-Headers': 'Range',
+          'Access-Control-Expose-Headers': 'Content-Range, Content-Length, Accept-Ranges'
+        };
+
+        if (proxyRes.headers['content-length']) {
+          responseHeaders['Content-Length'] = proxyRes.headers['content-length'];
+        }
+        if (proxyRes.headers['content-range']) {
+          responseHeaders['Content-Range'] = proxyRes.headers['content-range'];
+        }
+
+        res.writeHead(proxyRes.statusCode, responseHeaders);
+        proxyRes.pipe(res);
+      });
+
+      proxyReq.on('error', (err) => {
+        console.error('[StreamProxy] Fetch error:', err.message);
+        if (!res.headersSent) {
+          res.status(502).send('Stream fetch error: ' + err.message);
+        }
+      });
+    };
+
+    fetchStream(targetUrl);
+  } catch (err) {
+    console.error('[StreamProxy] General error:', err.message);
+    if (!res.headersSent) {
+      res.status(500).send('Internal stream error');
+    }
+  }
+});
+
 // ======================= WebSocket (Socket.IO) =======================
 
 io.on('connection', (socket) => {
@@ -423,7 +494,6 @@ io.on('connection', (socket) => {
 
       socket.emit('created_room_success', { roomId: room.id });
       io.to(`room:${room.id}`).emit('room_state', roomManager.getRoomState(room));
-      // 广播大厅房间列表更新
       io.emit('rooms_updated', roomManager.listRooms());
     } catch (err) {
       socket.emit('error_message', { message: err.message });
@@ -452,7 +522,7 @@ io.on('connection', (socket) => {
     }
   });
 
-  // 添加歌曲到歌单（向API获取直链并添加）
+  // 添加歌曲到歌单
   socket.on('add_to_playlist', async ({ roomId, song, username }, callback) => {
     try {
       const { room, songItem } = await roomManager.addSong(roomId, song, username);
