@@ -67,20 +67,10 @@ async function runAdminRouteTests() {
   assert.strictEqual(configService.verifyPath(null), false);
   console.log('✔ 测试 1 通过: 各种复杂前导符、哈希符、斜杠及大小写路径均成功容错匹配');
 
-  // 2. 启动独立轻量测试服务
+  // 2. 启动独立轻量测试服务 (纯 SPA Hash 路由，不设服务端重定向)
   const app = express();
   app.use(express.json());
   app.use('/api/admin', adminRoutes);
-
-  // 注册地址栏直访重定向路由
-  app.get('/:path', (req, res, next) => {
-    const reqPath = req.params.path;
-    if (configService.verifyPath(reqPath)) {
-      const cleanAdmin = configService.normalizePath(configService.getRawConfig().adminPath || 'admin');
-      return res.redirect(`/#/${cleanAdmin}`);
-    }
-    next();
-  });
 
   const server = http.createServer(app);
   await new Promise(resolve => server.listen(0, resolve));
@@ -98,12 +88,11 @@ async function runAdminRouteTests() {
     assert.strictEqual(res2.body.valid, false);
     console.log('✔ 测试 2 通过: HTTP 路径验证接口与规范完全吻合');
 
-    console.log('\n--- 3. 验证直接访问 /admin 自动重定向至 Hash 路由 ---');
-    const resRedirect = await request(port, 'GET', '/admin');
-    console.log(`  GET /admin 状态码: ${resRedirect.status}, Location: ${resRedirect.headers['location']}`);
-    assert.strictEqual(resRedirect.status, 302);
-    assert.strictEqual(resRedirect.headers['location'], '/#/admin');
-    console.log('✔ 测试 3 通过: 浏览器直访 /admin 成功 302 重定向至 /#/admin');
+    console.log('\n--- 3. 验证纯客户端 SPA Hash 机制 (无服务端公开重定向暴露入口) ---');
+    const resNoRedirect = await request(port, 'GET', '/admin');
+    console.log(`  GET /admin 状态码: ${resNoRedirect.status} (未设置公开重定向，符合隐蔽原则)`);
+    assert.strictEqual(resNoRedirect.status, 404);
+    console.log('✔ 测试 3 通过: 服务端不公开重定向 /admin，严格保障 Hash 隐蔽入口私密性');
 
     console.log('\n========================================================');
     console.log('🎉 管理后台路径与路由入口测试全部圆满通过！');

@@ -55,6 +55,8 @@ async function handleRoute() {
 
   // 若访问了非空 hash 路径，向后端验证是否为部署者配置的管理后台入口
   if (candidatePath && !candidatePath.startsWith('room=')) {
+    // 立即预先隐藏大厅视图，避免网络请求验证期间首屏闪烁大厅内容
+    elements.lobbyView.classList.add('hidden');
     try {
       const verifyRes = await fetch('/api/admin/verify-path', {
         method: 'POST',

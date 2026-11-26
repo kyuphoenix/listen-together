@@ -33,16 +33,6 @@ roomManager.setIo(io);
 app.use('/api/admin', adminRoutes);
 app.use('/api', apiRoutes);
 
-// 支持直接在浏览器地址栏访问 /admin 等自定义后台路径，自动重定向到 Hash 路由 /#/:adminPath
-app.get('/:path', (req, res, next) => {
-  const reqPath = req.params.path;
-  if (configService.verifyPath(reqPath)) {
-    const cleanAdmin = configService.normalizePath(configService.getRawConfig().adminPath || 'admin');
-    return res.redirect(`/#/${cleanAdmin}`);
-  }
-  next();
-});
-
 // 注册 WebSocket 模块
 setupRoomSocketHandlers(io, roomManager);
 
