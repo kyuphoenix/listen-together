@@ -6,8 +6,12 @@ import { state, elements } from './state.js';
 import { escapeHtml, showToast } from './utils.js';
 import { unlockAudio } from './audioPlayer.js';
 import { joinRoom } from './room.js';
+import { renderLocalRooms, clearAllJoinedRooms } from './localRooms.js';
 
 export async function loadActiveRooms() {
+  // 同步渲染用户浏览器本地存储的已加入房间
+  renderLocalRooms();
+
   elements.roomsList.innerHTML = `<div class="empty-hint">正在加载活跃公开房间...</div>`;
   try {
     const res = await fetch('/api/rooms');
@@ -63,6 +67,13 @@ export function renderActiveRooms(rooms) {
 export function setupLobbyListeners() {
   // 刷新大厅活跃房间
   elements.refreshRoomsBtn.addEventListener('click', loadActiveRooms);
+
+  // 清空本地浏览器保存的已加入房间历史
+  elements.clearMyRoomsBtn?.addEventListener('click', () => {
+    if (confirm('确认清空当前浏览器中保存的所有已加入房间记录吗？')) {
+      clearAllJoinedRooms();
+    }
+  });
 
   // 创建房间
   elements.createRoomBtn.addEventListener('click', () => {

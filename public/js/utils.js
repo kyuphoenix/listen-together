@@ -61,3 +61,13 @@ export function updateUrlRoom(roomId) {
   }
   window.history.replaceState({}, '', url);
 }
+
+export function formatRelativeTime(timestamp) {
+  if (!timestamp) return '';
+  const diffSec = Math.floor((Date.now() - timestamp) / 1000);
+  if (diffSec < 60) return '刚刚';
+  if (diffSec < 3600) return `${Math.floor(diffSec / 60)} 分钟前`;
+  if (diffSec < 86400) return `${Math.floor(diffSec / 3600)} 小时前`;
+  if (diffSec < 2592000) return `${Math.floor(diffSec / 86400)} 天前`;
+  return new Date(timestamp).toLocaleDateString();
+}

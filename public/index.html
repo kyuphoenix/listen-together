@@ -107,6 +107,20 @@
         </div>
       </div>
 
+      <!-- 我加入过的房间 (浏览器本地存储) -->
+      <section class="my-rooms-section" id="myRoomsSection">
+        <div class="section-title-bar">
+          <div class="section-title-with-badge">
+            <h3>🕒 我加入过的房间</h3>
+            <span class="badge badge-outline" style="font-size: 11px; margin-left: 8px;">浏览器本地储存 · 隐私安全</span>
+          </div>
+          <button id="clearMyRoomsBtn" class="btn btn-ghost btn-sm" title="清空本地记录">清空历史</button>
+        </div>
+        <div id="myRoomsList" class="my-rooms-grid">
+          <div class="empty-hint">加载本地已加入房间中...</div>
+        </div>
+      </section>
+
       <!-- 活跃房间列表 -->
       <section class="active-rooms-section">
         <div class="section-title-bar">

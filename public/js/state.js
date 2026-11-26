@@ -47,6 +47,8 @@ export const elements = {
   joinRoomBtn: document.getElementById('joinRoomBtn'),
   refreshRoomsBtn: document.getElementById('refreshRoomsBtn'),
   roomsList: document.getElementById('roomsList'),
+  myRoomsList: document.getElementById('myRoomsList'),
+  clearMyRoomsBtn: document.getElementById('clearMyRoomsBtn'),
 
   // 房间视图
   roomView: document.getElementById('roomView'),

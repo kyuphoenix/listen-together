@@ -6,6 +6,7 @@ import { state, elements } from './state.js';
 import { escapeHtml, showToast } from './utils.js';
 import { unlockAudio, updateProgressBar, updateVinylAnimation } from './audioPlayer.js';
 import { renderPlaylist } from './playlist.js';
+import { saveJoinedRoom } from './localRooms.js';
 
 export function joinRoom(roomId) {
   state.socket.emit('join_room', {
@@ -32,6 +33,15 @@ export function renderRoomState(room) {
   elements.roomTitle.textContent = room.name;
   elements.roomDisplayId.textContent = room.id;
   elements.memberCountLabel.textContent = room.memberCount || room.members?.length || 1;
+
+  // 将已加入房间及角色信息储存至用户浏览器本地（服务端默认不持久化普通用户信息）
+  saveJoinedRoom({
+    id: room.id,
+    name: room.name,
+    role: state.myRole,
+    isTemporary: room.isTemporary,
+    bitrate: room.bitrate
+  });
 
   // 角色徽标更新
   elements.myRoleBadge.className = `badge badge-role role-${state.myRole}`;
