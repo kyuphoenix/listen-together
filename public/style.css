@@ -232,6 +232,20 @@ body {
   margin-bottom: 6px;
 }
 
+.checkbox-group input[type="checkbox"] {
+  width: 16px;
+  height: 16px;
+  accent-color: var(--primary);
+  cursor: pointer;
+}
+
+.checkbox-group label {
+  font-size: 13px;
+  color: var(--text-muted);
+  user-select: none;
+  cursor: pointer;
+}
+
 input[type="text"], input[type="search"] {
   width: 100%;
   padding: 10px 14px;
@@ -334,6 +348,23 @@ input[type="text"]:focus, input[type="search"]:focus {
   background: var(--bg-card-hover);
   border-color: rgba(59, 130, 246, 0.45);
   box-shadow: 0 6px 20px rgba(0, 0, 0, 0.35);
+}
+
+.my-room-card.created-card {
+  border-left: 3px solid #f59e0b;
+}
+
+.my-room-card.created-card:hover {
+  border-color: rgba(245, 158, 11, 0.6);
+  box-shadow: 0 6px 20px rgba(245, 158, 11, 0.15);
+}
+
+.badge-lock {
+  font-size: 11px;
+  background: rgba(239, 68, 68, 0.15);
+  color: #fca5a5;
+  padding: 1px 5px;
+  border-radius: 4px;
 }
 
 .my-room-head {

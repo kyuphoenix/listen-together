@@ -12,9 +12,13 @@ router.get('/rooms', (req, res) => {
 
 // 获取房间全量状态
 router.get('/room/:id', (req, res) => {
-  const room = roomManager.getRoom(req.params.id);
+  const roomId = req.params.id ? req.params.id.toUpperCase() : '';
+  const room = roomManager.getRoom(roomId);
   if (!room) {
-    return res.status(404).json({ success: false, message: '房间不存在' });
+    if (roomManager.deletedRoomIds && (roomManager.deletedRoomIds.has(roomId) || roomManager.deletedRoomIds.has(req.params.id))) {
+      return res.status(404).json({ success: false, message: '该房间已删除', code: 'ROOM_DELETED' });
+    }
+    return res.status(404).json({ success: false, message: '找不到该房间', code: 'ROOM_NOT_FOUND' });
   }
   res.json({ success: true, state: roomManager.getRoomState(room) });
 });

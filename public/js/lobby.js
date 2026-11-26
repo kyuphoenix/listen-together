@@ -68,6 +68,16 @@ export function setupLobbyListeners() {
   // 刷新大厅活跃房间
   elements.refreshRoomsBtn.addEventListener('click', loadActiveRooms);
 
+  // 密码输入框显隐切换
+  elements.createRoomNeedPwd?.addEventListener('change', () => {
+    if (elements.createRoomPwdGroup) {
+      elements.createRoomPwdGroup.classList.toggle('hidden', !elements.createRoomNeedPwd.checked);
+      if (elements.createRoomNeedPwd.checked) {
+        elements.createRoomPassword?.focus();
+      }
+    }
+  });
+
   // 清空本地浏览器保存的已加入房间历史
   elements.clearMyRoomsBtn?.addEventListener('click', () => {
     if (confirm('确认清空当前浏览器中保存的所有已加入房间记录吗？')) {
@@ -82,6 +92,12 @@ export function setupLobbyListeners() {
     const isTemporary = elements.createRoomType.value === 'true';
     const isVisible = elements.createRoomVisible.value === 'true';
     const bitrate = parseInt(elements.createRoomBitrate.value);
+    const needPassword = elements.createRoomNeedPwd?.checked;
+    const password = needPassword ? elements.createRoomPassword.value.trim() : undefined;
+
+    if (needPassword && !password) {
+      return showToast('请为房间设置访问密码，或取消勾选密码保护', 'error');
+    }
 
     if (nickname) {
       state.username = nickname;
@@ -96,7 +112,8 @@ export function setupLobbyListeners() {
       userId: state.userId,
       isTemporary,
       isVisible,
-      bitrate
+      bitrate,
+      password: password || undefined
     });
   });
 
@@ -104,6 +121,7 @@ export function setupLobbyListeners() {
   elements.joinRoomBtn.addEventListener('click', () => {
     const roomId = elements.joinRoomId.value.trim().toUpperCase();
     const nickname = elements.joinNickname.value.trim();
+    const password = elements.joinRoomPassword?.value.trim() || undefined;
 
     if (!roomId) {
       return showToast('请输入有效的6位房间号', 'error');
@@ -116,6 +134,6 @@ export function setupLobbyListeners() {
     }
 
     unlockAudio();
-    joinRoom(roomId);
+    joinRoom(roomId, password);
   });
 }

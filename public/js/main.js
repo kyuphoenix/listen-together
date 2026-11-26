@@ -9,6 +9,7 @@ import { setupSearchListeners } from './search.js';
 import { setupLobbyListeners, loadActiveRooms } from './lobby.js';
 import { setupRoomListeners, renderRoomState, joinRoom } from './room.js';
 import { setupAdminListeners, checkAdminAuth } from './admin.js';
+import { removeJoinedRoom, removeCreatedRoom } from './localRooms.js';
 
 function init() {
   elements.headerUsername.textContent = state.username;
@@ -124,8 +125,59 @@ function setupSocketListeners() {
     showToast(message, 'info');
   });
 
-  socket.on('error_message', ({ message }) => {
-    showToast(message, 'error');
+  socket.on('error_message', ({ message, code, roomId }) => {
+    if (code === 'ROOM_DELETED') {
+      showToast(message || '该房间已删除', 'error');
+      if (roomId) {
+        removeJoinedRoom(roomId);
+        removeCreatedRoom(roomId);
+      }
+    } else if (code === 'ROOM_NOT_FOUND') {
+      showToast(message || '找不到该房间', 'error');
+      if (roomId) {
+        removeJoinedRoom(roomId);
+      }
+    } else {
+      showToast(message || '操作失败', 'error');
+    }
+  });
+
+  // 房间密码验证要求
+  socket.on('password_required', ({ message, code, roomId }) => {
+    pendingPasswordRoomId = roomId;
+    if (elements.passwordPromptModal) {
+      if (elements.pwdModalDesc) {
+        elements.pwdModalDesc.textContent = code === 'WRONG_PASSWORD'
+          ? `⚠️ 密码错误！请输入房间 ${roomId} 的正确密码：`
+          : `🔒 该房间设有访问密码，请输入密码进入房间 ${roomId}：`;
+      }
+      if (elements.promptRoomPassword) {
+        elements.promptRoomPassword.value = '';
+      }
+      elements.passwordPromptModal.classList.remove('hidden');
+      elements.promptRoomPassword?.focus();
+    }
+    if (code === 'WRONG_PASSWORD') {
+      showToast('房间密码错误，请重新输入', 'error');
+    }
+  });
+
+  // 房主彻底删除并解散房间通知
+  socket.on('room_deleted', ({ roomId, message }) => {
+    showToast(message || '房主已删除该房间', 'error');
+    if (roomId) {
+      removeCreatedRoom(roomId);
+      removeJoinedRoom(roomId);
+    }
+    if (state.currentRoomId === roomId) {
+      state.currentRoomId = null;
+      state.roomState = null;
+      elements.audioPlayer.pause();
+      elements.audioPlayer.src = '';
+      updateUrlRoom(null);
+      switchView('lobby');
+      loadActiveRooms();
+    }
   });
 
   socket.on('room_dissolved', () => {
@@ -140,10 +192,36 @@ function setupSocketListeners() {
   });
 }
 
+let pendingPasswordRoomId = null;
+
 /**
  * 顶部导航与公共 UI 交互
  */
 function setupUIEventListeners() {
+  // 密码验证弹窗事件
+  const closePasswordModal = () => {
+    elements.passwordPromptModal?.classList.add('hidden');
+    pendingPasswordRoomId = null;
+  };
+  elements.closePwdModalBtn?.addEventListener('click', closePasswordModal);
+  elements.cancelPromptPasswordBtn?.addEventListener('click', closePasswordModal);
+
+  elements.submitPromptPasswordBtn?.addEventListener('click', () => {
+    const pwd = elements.promptRoomPassword?.value.trim();
+    if (!pwd) {
+      return showToast('请输入房间密码', 'error');
+    }
+    if (pendingPasswordRoomId) {
+      joinRoom(pendingPasswordRoomId, pwd);
+      elements.passwordPromptModal?.classList.add('hidden');
+    }
+  });
+
+  elements.promptRoomPassword?.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') {
+      elements.submitPromptPasswordBtn?.click();
+    }
+  });
   // 退出房间
   elements.leaveRoomBtn.addEventListener('click', () => {
     if (state.currentRoomId) {

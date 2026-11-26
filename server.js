@@ -36,25 +36,6 @@ app.use('/api', apiRoutes);
 // 注册 WebSocket 模块
 setupRoomSocketHandlers(io, roomManager);
 
-// 初始化创建默认体验房间（公开、持久房间）
-const defaultRoomName = configService.getRawConfig().room?.defaultRoomName || '🎵 默认音乐大厅';
-const initialRoom = roomManager.createRoom(defaultRoomName, '系统', {
-  isTemporary: false,
-  isVisible: true,
-  bitrate: 320000
-});
-
-neteaseService.searchSongs('起风了 买辣椒也用券', 1).then(async (res) => {
-  if (res.songs && res.songs.length > 0) {
-    try {
-      await roomManager.addSong(initialRoom.id, res.songs[0], '系统');
-      console.log('[Init] Default room song added successfully');
-    } catch (e) {
-      console.warn('[Init] Could not add default song:', e.message);
-    }
-  }
-}).catch(e => console.warn('[Init] Search default song failed:', e.message));
-
 // 启动服务
 server.listen(PORT, () => {
   const currentAdminPath = configService.getRawConfig().adminPath || 'admin';

@@ -53,7 +53,8 @@ export function setupAdminListeners() {
       },
       room: {
         defaultRoomName: elements.cfgDefaultRoomName.value.trim() || '🎵 默认音乐大厅',
-        maxPlaylistLength: parseInt(elements.cfgMaxPlaylist.value) || 100
+        maxPlaylistLength: parseInt(elements.cfgMaxPlaylist.value) || 100,
+        maxInactiveDays: parseInt(elements.cfgMaxInactiveDays?.value) || 7
       }
     };
 
@@ -211,6 +212,9 @@ export async function loadAdminDashboardData() {
       elements.cfgCustomApi.value = cfg.api?.customApiUrl || '';
       elements.cfgDefaultRoomName.value = cfg.room?.defaultRoomName || '🎵 默认音乐大厅';
       elements.cfgMaxPlaylist.value = cfg.room?.maxPlaylistLength || 100;
+      if (elements.cfgMaxInactiveDays) {
+        elements.cfgMaxInactiveDays.value = cfg.room?.maxInactiveDays || 7;
+      }
     }
   } catch (e) {}
 }

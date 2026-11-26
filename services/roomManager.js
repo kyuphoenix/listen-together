@@ -7,6 +7,8 @@ const configService = require('./configService');
 class RoomManager {
   constructor() {
     this.rooms = new Map();
+    this.deletedRoomIds = new Set();
+    this.clockTick = 0;
     this.io = null;
     this.startGlobalClock();
   }
@@ -32,11 +34,16 @@ class RoomManager {
     const isTemporary = !!options.isTemporary;
     const isVisible = options.isVisible !== false;
     const bitrate = parseInt(options.bitrate) || 320000;
+    const rawPwd = options.password && typeof options.password === 'string' && options.password.trim()
+      ? options.password.trim()
+      : null;
+    const hasPassword = Boolean(rawPwd);
 
     const room = {
       id,
       name: name && name.trim() ? name.trim() : `音乐空间 ${id}`,
       createdAt: Date.now(),
+      lastJoinedAt: Date.now(),
       ownerSocketId: hostSocketId,
       ownerUserId: hostUserId || hostSocketId,
       adminUserIds: new Set(),
@@ -50,11 +57,13 @@ class RoomManager {
       isTemporary, // 是否临时房间
       isVisible, // 是否公开显示在大厅
       bitrate, // 房间播放音质
+      password: rawPwd, // 密码（服务端保留校验）
+      hasPassword, // 是否需要密码（公开状态）
       savedState: null // 普通房间全员离线保存状态
     };
 
     this.rooms.set(id, room);
-    console.log(`[RoomManager] Room created: ${room.name} (${id}), isTemporary: ${isTemporary}, isVisible: ${isVisible}, bitrate: ${bitrate}`);
+    console.log(`[RoomManager] Room created: ${room.name} (${id}), isTemporary: ${isTemporary}, isVisible: ${isVisible}, bitrate: ${bitrate}, hasPassword: ${hasPassword}`);
     return room;
   }
 
@@ -104,17 +113,47 @@ class RoomManager {
         isTemporary: room.isTemporary,
         isVisible: room.isVisible,
         bitrate: room.bitrate,
+        hasPassword: room.hasPassword,
         createdAt: room.createdAt
       });
     }
     return list.sort((a, b) => b.createdAt - a.createdAt);
   }
 
-  async addMember(roomId, socketId, username, userId = null) {
+  async addMember(roomId, socketId, username, userId = null, password = null) {
     const room = this.getRoom(roomId);
-    if (!room) return null;
+    if (!room) {
+      const upperId = roomId ? roomId.toUpperCase() : '';
+      if (this.deletedRoomIds.has(upperId) || this.deletedRoomIds.has(roomId)) {
+        const err = new Error('该房间已删除');
+        err.code = 'ROOM_DELETED';
+        throw err;
+      }
+      const err = new Error('找不到该房间');
+      err.code = 'ROOM_NOT_FOUND';
+      throw err;
+    }
 
     const actualUserId = userId || socketId;
+
+    // 房间密码校验：房主免密进入，他人加入必须验证密码
+    if (room.hasPassword) {
+      const isOwner = (room.ownerUserId && room.ownerUserId === actualUserId);
+      if (!isOwner) {
+        if (!password || !String(password).trim()) {
+          const err = new Error('该房间需要密码');
+          err.code = 'NEED_PASSWORD';
+          throw err;
+        }
+        if (String(password).trim() !== room.password) {
+          const err = new Error('房间密码错误');
+          err.code = 'WRONG_PASSWORD';
+          throw err;
+        }
+      }
+    }
+
+    room.lastJoinedAt = Date.now();
     let role = 'member';
 
     // 清理同一用户在房间内的旧连接（例如同一浏览器刷新、重连或多标签）
@@ -299,6 +338,7 @@ class RoomManager {
       isTemporary: room.isTemporary,
       isVisible: room.isVisible,
       bitrate: room.bitrate,
+      hasPassword: room.hasPassword,
       ownerUserId: room.ownerUserId,
       ownerSocketId: room.ownerSocketId,
       memberCount: room.members.size,
@@ -477,11 +517,66 @@ class RoomManager {
     return room;
   }
 
-  dissolveRoom(roomId) {
+  deleteRoom(roomId, callerSocketId = null) {
     const room = this.getRoom(roomId);
-    if (!room) return false;
+    if (!room) {
+      const upperId = roomId ? roomId.toUpperCase() : '';
+      if (this.deletedRoomIds.has(upperId) || this.deletedRoomIds.has(roomId)) {
+        const err = new Error('该房间已删除');
+        err.code = 'ROOM_DELETED';
+        throw err;
+      }
+      const err = new Error('找不到该房间');
+      err.code = 'ROOM_NOT_FOUND';
+      throw err;
+    }
+
+    if (callerSocketId && !this.isOwner(room, callerSocketId)) {
+      throw new Error('权限不足：只有房主可以删除房间');
+    }
+
     this.rooms.delete(room.id);
+    this.deletedRoomIds.add(room.id);
+    if (this.deletedRoomIds.size > 2000) {
+      const first = this.deletedRoomIds.values().next().value;
+      this.deletedRoomIds.delete(first);
+    }
+    console.log(`[RoomManager] Room ${room.id} deleted. Total deleted tracked: ${this.deletedRoomIds.size}`);
     return true;
+  }
+
+  dissolveRoom(roomId) {
+    try {
+      return this.deleteRoom(roomId);
+    } catch (e) {
+      return false;
+    }
+  }
+
+  /**
+   * 检查长期房间未活跃状态：n天无人加入则自动删除 (n由admin配置)
+   */
+  checkInactiveRooms(overrideMaxDays = null) {
+    const maxDays = overrideMaxDays !== null ? overrideMaxDays : (configService.getRawConfig().room?.maxInactiveDays || 7);
+    const maxInactiveMs = maxDays * 24 * 60 * 60 * 1000;
+    const now = Date.now();
+    let deletedCount = 0;
+
+    for (const [roomId, room] of this.rooms.entries()) {
+      if (!room.isTemporary && room.members.size === 0) {
+        const lastActivity = room.lastJoinedAt || room.createdAt || now;
+        const inactiveTime = now - lastActivity;
+        if (inactiveTime >= maxInactiveMs) {
+          console.log(`[RoomManager] ⌛ Persistent room ${roomId} (${room.name}) inactive for >= ${maxDays} days. Auto-deleting room...`);
+          this.deleteRoom(roomId);
+          deletedCount++;
+          if (this.io) {
+            this.io.emit('rooms_updated', this.listRooms());
+          }
+        }
+      }
+    }
+    return deletedCount;
   }
 
   clearRoomPlaylist(roomId) {
@@ -496,6 +591,13 @@ class RoomManager {
 
   startGlobalClock() {
     setInterval(() => {
+      this.clockTick = (this.clockTick || 0) + 1;
+
+      // 每 30 秒执行一次长期未活跃房间自动清理检查
+      if (this.clockTick % 30 === 0) {
+        this.checkInactiveRooms();
+      }
+
       for (const [roomId, room] of this.rooms.entries()) {
         if (!room.isPlaying || room.currentIndex === -1 || room.playlist.length === 0) {
           continue;

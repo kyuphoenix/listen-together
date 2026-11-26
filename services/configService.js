@@ -17,7 +17,8 @@ const DEFAULT_CONFIG = {
     defaultRoomName: '🎵 默认音乐大厅',
     maxPlaylistLength: 100, // 歌单最大歌曲数
     syncIntervalMs: 1000, // 后端同步广播间隔(ms)
-    driftToleranceSec: 2.5 // 客户端时间漂移容差(秒)
+    driftToleranceSec: 2.5, // 客户端时间漂移容差(秒)
+    maxInactiveDays: 7 // 长期房间无人加入自动清理天数 (n天)
   }
 };
 

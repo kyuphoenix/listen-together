@@ -1,6 +1,9 @@
 /**
- * 本地已加入房间存储与管理模块 (Local Joined Rooms)
- * 服务端默认不保存普通用户历史信息，已加入房间完全储存在用户浏览器本地 (localStorage)
+ * 本地房间管理模块 (Local Rooms Manager)
+ * 严格区分：
+ * 1. 我创建的房间 (My Created Rooms)：仅由当前用户创建的房间，绝不出现在加入列表中
+ * 2. 我加入过的房间 (My Joined Rooms)：当前用户加入的他人房间
+ * 服务端默认不保存普通用户信息，数据纯本地存储 (localStorage)
  */
 
 import { elements } from './state.js';
@@ -8,121 +11,238 @@ import { escapeHtml, formatRelativeTime, showToast } from './utils.js';
 import { unlockAudio } from './audioPlayer.js';
 import { joinRoom } from './room.js';
 
-const STORAGE_KEY = 'listen_my_rooms';
-const MAX_LOCAL_ROOMS = 50;
+const STORAGE_CREATED_KEY = 'listen_my_created_rooms';
+const STORAGE_JOINED_KEY = 'listen_my_joined_rooms';
+const MAX_ROOMS = 50;
 
 /**
- * 获取本地浏览器储存的所有已加入房间列表
- * @returns {Array<{id: string, name: string, role: string, isTemporary: boolean, bitrate: number, lastVisited: number}>}
+ * 获取本地存储的“我创建的房间”
  */
-export function getLocalJoinedRooms() {
+export function getLocalCreatedRooms() {
   try {
-    const raw = localStorage.getItem(STORAGE_KEY);
+    const raw = localStorage.getItem(STORAGE_CREATED_KEY);
     if (!raw) return [];
     const list = JSON.parse(raw);
-    if (!Array.isArray(list)) return [];
-    return list.sort((a, b) => (b.lastVisited || 0) - (a.lastVisited || 0));
+    return Array.isArray(list) ? list.sort((a, b) => (b.lastVisited || 0) - (a.lastVisited || 0)) : [];
   } catch (e) {
-    console.warn('[LocalRooms] Failed to read local joined rooms:', e);
     return [];
   }
 }
 
 /**
- * 记录或更新已加入的房间至浏览器本地
+ * 获取本地存储的“我加入过的房间” (严格排除我创建的房间)
  */
-export function saveJoinedRoom({ id, name, role, isTemporary, bitrate }) {
-  if (!id) return;
+export function getLocalJoinedRooms() {
   try {
-    const list = getLocalJoinedRooms();
-    const existingIndex = list.findIndex(r => r.id === id);
-
-    const roomRecord = {
-      id: id.toUpperCase(),
-      name: name || (existingIndex !== -1 ? list[existingIndex].name : `房间 ${id}`),
-      role: role || (existingIndex !== -1 ? list[existingIndex].role : 'member'),
-      isTemporary: isTemporary !== undefined ? Boolean(isTemporary) : (existingIndex !== -1 ? list[existingIndex].isTemporary : false),
-      bitrate: bitrate || (existingIndex !== -1 ? list[existingIndex].bitrate : 320000),
-      lastVisited: Date.now()
-    };
-
-    if (existingIndex !== -1) {
-      list[existingIndex] = { ...list[existingIndex], ...roomRecord };
-    } else {
-      list.unshift(roomRecord);
-    }
-
-    // 限制最多保存数量
-    if (list.length > MAX_LOCAL_ROOMS) {
-      list.length = MAX_LOCAL_ROOMS;
-    }
-
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(list));
-
-    // 如果大厅已加入房间列表在视图中，即时刷新渲染
-    if (elements.myRoomsList) {
-      renderLocalRooms();
-    }
+    const raw = localStorage.getItem(STORAGE_JOINED_KEY);
+    if (!raw) return [];
+    const list = JSON.parse(raw);
+    const createdIds = new Set(getLocalCreatedRooms().map(r => r.id));
+    return Array.isArray(list)
+      ? list.filter(r => !createdIds.has(r.id)).sort((a, b) => (b.lastVisited || 0) - (a.lastVisited || 0))
+      : [];
   } catch (e) {
-    console.warn('[LocalRooms] Failed to save joined room to localStorage:', e);
+    return [];
   }
 }
 
 /**
- * 从本地浏览器存储中移除指定房间
+ * 记录或更新房间至本地 (根据角色自动分流：房主入“我的房间”，成员/管理入“我加入过的房间”)
+ */
+export function saveRoomRecord({ id, name, role, isTemporary, bitrate, hasPassword }) {
+  if (!id) return;
+  const upperId = id.toUpperCase();
+  const isOwner = role === 'owner';
+
+  try {
+    const createdList = getLocalCreatedRooms();
+    const joinedList = getLocalJoinedRooms();
+
+    if (isOwner) {
+      // 1. 如果是用户创建的房间：存入“我的房间”，并确保从“加入过的房间”中移除
+      const existingIdx = createdList.findIndex(r => r.id === upperId);
+      const record = {
+        id: upperId,
+        name: name || (existingIdx !== -1 ? createdList[existingIdx].name : `房间 ${upperId}`),
+        role: 'owner',
+        isTemporary: isTemporary !== undefined ? Boolean(isTemporary) : (existingIdx !== -1 ? createdList[existingIdx].isTemporary : false),
+        bitrate: bitrate || (existingIdx !== -1 ? createdList[existingIdx].bitrate : 320000),
+        hasPassword: Boolean(hasPassword),
+        lastVisited: Date.now()
+      };
+
+      if (existingIdx !== -1) {
+        createdList[existingIdx] = { ...createdList[existingIdx], ...record };
+      } else {
+        createdList.unshift(record);
+      }
+      if (createdList.length > MAX_ROOMS) createdList.length = MAX_ROOMS;
+      localStorage.setItem(STORAGE_CREATED_KEY, JSON.stringify(createdList));
+
+      // 确保从加入列表中删除
+      const prunedJoined = joinedList.filter(r => r.id !== upperId);
+      localStorage.setItem(STORAGE_JOINED_KEY, JSON.stringify(prunedJoined));
+    } else {
+      // 2. 如果是加入的他人的房间：存入“我加入过的房间”，且绝不能是自己创建的房间
+      const isAlreadyCreatedByMe = createdList.some(r => r.id === upperId);
+      if (isAlreadyCreatedByMe) return; // 自己创建的房间不可进入加入列表
+
+      const existingIdx = joinedList.findIndex(r => r.id === upperId);
+      const record = {
+        id: upperId,
+        name: name || (existingIdx !== -1 ? joinedList[existingIdx].name : `房间 ${upperId}`),
+        role: role || (existingIdx !== -1 ? joinedList[existingIdx].role : 'member'),
+        isTemporary: isTemporary !== undefined ? Boolean(isTemporary) : (existingIdx !== -1 ? joinedList[existingIdx].isTemporary : false),
+        bitrate: bitrate || (existingIdx !== -1 ? joinedList[existingIdx].bitrate : 320000),
+        hasPassword: Boolean(hasPassword),
+        lastVisited: Date.now()
+      };
+
+      if (existingIdx !== -1) {
+        joinedList[existingIdx] = { ...joinedList[existingIdx], ...record };
+      } else {
+        joinedList.unshift(record);
+      }
+      if (joinedList.length > MAX_ROOMS) joinedList.length = MAX_ROOMS;
+      localStorage.setItem(STORAGE_JOINED_KEY, JSON.stringify(joinedList));
+    }
+
+    renderAllLocalRooms();
+  } catch (e) {
+    console.warn('[LocalRooms] Failed to save room record:', e);
+  }
+}
+
+/**
+ * 兼容旧方法名称
+ */
+export function saveJoinedRoom(params) {
+  saveRoomRecord(params);
+}
+
+/**
+ * 从“我创建的房间”中移除
+ */
+export function removeCreatedRoom(roomId) {
+  if (!roomId) return;
+  const upperId = roomId.toUpperCase();
+  const list = getLocalCreatedRooms().filter(r => r.id !== upperId);
+  localStorage.setItem(STORAGE_CREATED_KEY, JSON.stringify(list));
+  renderAllLocalRooms();
+}
+
+/**
+ * 从“我加入过的房间”中移除
  */
 export function removeJoinedRoom(roomId) {
   if (!roomId) return;
-  try {
-    const list = getLocalJoinedRooms().filter(r => r.id !== roomId);
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(list));
-    renderLocalRooms();
-    showToast(`已从本地历史中移除房间 ${roomId}`, 'info');
-  } catch (e) {
-    console.warn('[LocalRooms] Failed to remove room from localStorage:', e);
-  }
+  const upperId = roomId.toUpperCase();
+  const list = getLocalJoinedRooms().filter(r => r.id !== upperId);
+  localStorage.setItem(STORAGE_JOINED_KEY, JSON.stringify(list));
+  renderAllLocalRooms();
+  showToast(`已从加入历史中移除房间 ${upperId}`, 'info');
 }
 
 /**
- * 清空本地所有已加入房间记录
+ * 清空我加入过的房间历史
  */
 export function clearAllJoinedRooms() {
-  try {
-    localStorage.removeItem(STORAGE_KEY);
-    renderLocalRooms();
-    showToast('已清空本地加入过的房间记录', 'info');
-  } catch (e) {
-    console.warn('[LocalRooms] Failed to clear local rooms:', e);
-  }
+  localStorage.removeItem(STORAGE_JOINED_KEY);
+  renderAllLocalRooms();
+  showToast('已清空加入过的房间历史', 'info');
 }
 
 /**
- * 渲染本地已加入房间列表至大厅面板
+ * 渲染“我创建的房间”与“我加入过的房间”两大面板
  */
-export function renderLocalRooms() {
-  const container = elements.myRoomsList;
+export function renderAllLocalRooms() {
+  renderCreatedRoomsList();
+  renderJoinedRoomsList();
+}
+export const renderLocalRooms = renderAllLocalRooms;
+
+function renderCreatedRoomsList() {
+  const container = elements.myCreatedRoomsList;
+  const section = elements.myCreatedRoomsSection;
   if (!container) return;
 
-  const rooms = getLocalJoinedRooms();
+  const createdRooms = getLocalCreatedRooms();
+  if (createdRooms.length === 0) {
+    if (section) section.classList.add('hidden');
+    container.innerHTML = '';
+    return;
+  }
+
+  if (section) section.classList.remove('hidden');
   container.innerHTML = '';
 
-  if (rooms.length === 0) {
+  createdRooms.forEach(r => {
+    const card = document.createElement('div');
+    card.className = 'my-room-card glass-card created-card';
+
+    card.innerHTML = `
+      <div class="my-room-head">
+        <div class="my-room-title-area">
+          <span class="my-room-name" title="${escapeHtml(r.name)}">${escapeHtml(r.name)}</span>
+          <span class="badge badge-role role-owner" style="font-size: 10px; padding: 1px 6px;">👑 我创建的</span>
+          ${r.hasPassword ? '<span class="badge badge-lock" title="设有密码">🔒</span>' : ''}
+        </div>
+        <button class="btn-remove-local" data-id="${r.id}" title="从我的房间列表移除此卡片">✕</button>
+      </div>
+
+      <div class="my-room-info">
+        <span class="my-room-code">房间号: <strong>${r.id}</strong></span>
+        <span class="my-room-time">${formatRelativeTime(r.lastVisited)}</span>
+      </div>
+
+      <div class="my-room-footer">
+        <div class="my-room-tags">
+          <span class="tag-chip">${r.isTemporary ? '⚡临时' : '💾长期'}</span>
+          <span class="tag-chip">🎧${Math.round((r.bitrate || 320000) / 1000)}k</span>
+        </div>
+        <button class="btn btn-primary btn-xs btn-enter-room" data-id="${r.id}">进入管理 ➔</button>
+      </div>
+    `;
+
+    card.addEventListener('click', (e) => {
+      if (e.target.closest('.btn-remove-local')) return;
+      unlockAudio();
+      elements.joinRoomId.value = r.id;
+      joinRoom(r.id);
+    });
+
+    card.querySelector('.btn-remove-local')?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      removeCreatedRoom(r.id);
+    });
+
+    container.appendChild(card);
+  });
+}
+
+function renderJoinedRoomsList() {
+  const container = elements.myJoinedRoomsList;
+  if (!container) return;
+
+  const joinedRooms = getLocalJoinedRooms();
+  container.innerHTML = '';
+
+  if (joinedRooms.length === 0) {
     container.innerHTML = `
       <div class="empty-hint" style="grid-column: 1 / -1; padding: 24px 16px; text-align: center;">
-        <span style="font-size: 16px; display: block; margin-bottom: 6px;">🕒 暂无已加入的房间记录</span>
-        <span style="font-size: 12px; color: var(--text-dim);">创建或加入过的房间将自动安全保存在此浏览器，方便随时再次进入</span>
+        <span style="font-size: 16px; display: block; margin-bottom: 6px;">🕒 暂无加入过的房间记录</span>
+        <span style="font-size: 12px; color: var(--text-dim);">加入的他人音乐空间将保存在此，随时可快速重返</span>
       </div>
     `;
     return;
   }
 
-  rooms.forEach(r => {
+  joinedRooms.forEach(r => {
     const card = document.createElement('div');
     card.className = 'my-room-card glass-card';
 
-    const roleName = r.role === 'owner' ? '👑 房主' : (r.role === 'admin' ? '🛡️ 管理员' : '👤 成员');
+    const roleName = r.role === 'admin' ? '🛡️ 管理员' : '👤 成员';
     const roleClass = `role-${r.role || 'member'}`;
-    const bitrateLabel = `${Math.round((r.bitrate || 320000) / 1000)}k`;
 
     card.innerHTML = `
       <div class="my-room-head">
@@ -131,6 +251,7 @@ export function renderLocalRooms() {
           <span class="badge badge-role ${roleClass}" style="font-size: 10px; padding: 1px 6px;">
             ${roleName}
           </span>
+          ${r.hasPassword ? '<span class="badge badge-lock" title="需输入密码">🔒</span>' : ''}
         </div>
         <button class="btn-remove-local" data-id="${r.id}" title="从本地历史中移除">✕</button>
       </div>
@@ -143,13 +264,12 @@ export function renderLocalRooms() {
       <div class="my-room-footer">
         <div class="my-room-tags">
           <span class="tag-chip">${r.isTemporary ? '⚡临时' : '💾长期'}</span>
-          <span class="tag-chip">🎧${bitrateLabel}</span>
+          <span class="tag-chip">🎧${Math.round((r.bitrate || 320000) / 1000)}k</span>
         </div>
         <button class="btn btn-primary btn-xs btn-enter-room" data-id="${r.id}">立即进入 ➔</button>
       </div>
     `;
 
-    // 点击卡片或进入按钮直接进入房间
     card.addEventListener('click', (e) => {
       if (e.target.closest('.btn-remove-local')) return;
       unlockAudio();
@@ -157,7 +277,6 @@ export function renderLocalRooms() {
       joinRoom(r.id);
     });
 
-    // 移除单条记录
     card.querySelector('.btn-remove-local')?.addEventListener('click', (e) => {
       e.stopPropagation();
       removeJoinedRoom(r.id);

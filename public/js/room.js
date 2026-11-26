@@ -8,11 +8,12 @@ import { unlockAudio, updateProgressBar, updateVinylAnimation } from './audioPla
 import { renderPlaylist } from './playlist.js';
 import { saveJoinedRoom } from './localRooms.js';
 
-export function joinRoom(roomId) {
+export function joinRoom(roomId, password) {
   state.socket.emit('join_room', {
     roomId,
     username: state.username,
-    userId: state.userId
+    userId: state.userId,
+    password: password || undefined
   });
 }
 
@@ -40,7 +41,8 @@ export function renderRoomState(room) {
     name: room.name,
     role: state.myRole,
     isTemporary: room.isTemporary,
-    bitrate: room.bitrate
+    bitrate: room.bitrate,
+    hasPassword: Boolean(room.hasPassword)
   });
 
   // 角色徽标更新
@@ -53,11 +55,15 @@ export function renderRoomState(room) {
   elements.roomVisibleBadge.textContent = room.isVisible !== false ? '🌐 公开' : '🔒 私密';
   elements.roomBitrateBadge.textContent = `🎧 ${Math.round((room.bitrate || 320000) / 1000)}k`;
 
-  // 房主专属设置按钮显示控制
+  // 房主专属设置按钮与删除按钮显示控制
   if (state.myRole === 'owner') {
-    elements.openSettingsBtn.classList.remove('hidden');
+    elements.openSettingsBtn?.classList.remove('hidden');
+    elements.deleteRoomTopBtn?.classList.remove('hidden');
+    elements.deleteRoomBtn?.classList.remove('hidden');
   } else {
-    elements.openSettingsBtn.classList.add('hidden');
+    elements.openSettingsBtn?.classList.add('hidden');
+    elements.deleteRoomTopBtn?.classList.add('hidden');
+    elements.deleteRoomBtn?.classList.add('hidden');
   }
 
   // 播放控制权限与普通成员控件隐藏（严格落实：普通成员直接隐藏暂停播放和切歌按钮）
@@ -252,6 +258,23 @@ export function setupRoomListeners() {
   elements.closeSettingsModalBtn.addEventListener('click', () => {
     elements.roomSettingsModal.classList.add('hidden');
   });
+
+  // 房主删除并解散房间
+  const handleDeleteRoom = () => {
+    if (!state.currentRoomId) return;
+    if (state.myRole !== 'owner') {
+      return showToast('权限不足：仅房主有权删除解散房间', 'error');
+    }
+    if (confirm(`⚠️ 危险操作：确认彻底删除并解散房间 [${state.currentRoomId}] 吗？\n删除后所有在线成员将被移出，服务端房间数据将立即永久删除！`)) {
+      state.socket.emit('delete_room', {
+        roomId: state.currentRoomId
+      });
+      elements.roomSettingsModal?.classList.add('hidden');
+    }
+  };
+
+  elements.deleteRoomTopBtn?.addEventListener('click', handleDeleteRoom);
+  elements.deleteRoomBtn?.addEventListener('click', handleDeleteRoom);
 
   // 保存房间专属设置 (房主)
   elements.saveRoomSettingsBtn.addEventListener('click', () => {

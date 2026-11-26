@@ -8,16 +8,12 @@ function setupRoomSocketHandlers(io, roomManager) {
     console.log(`[Socket] User connected: ${socket.id}`);
 
     // 加入房间
-    socket.on('join_room', async ({ roomId, username, userId }) => {
+    socket.on('join_room', async ({ roomId, username, userId, password }) => {
       try {
+        await roomManager.addMember(roomId, socket.id, username, userId, password);
         const room = roomManager.getRoom(roomId);
-        if (!room) {
-          return socket.emit('error_message', { message: '房间不存在或已被销毁，请检查房间ID' });
-        }
 
         socket.join(`room:${room.id}`);
-        await roomManager.addMember(room.id, socket.id, username, userId);
-
         socket.emit('joined_room_success', { roomId: room.id });
         io.to(`room:${room.id}`).emit('room_state', roomManager.getRoomState(room));
         io.to(`room:${room.id}`).emit('system_notice', {
@@ -25,26 +21,60 @@ function setupRoomSocketHandlers(io, roomManager) {
         });
         io.emit('rooms_updated', roomManager.listRooms());
       } catch (err) {
-        socket.emit('error_message', { message: err.message });
+        if (err.code === 'NEED_PASSWORD' || err.code === 'WRONG_PASSWORD') {
+          socket.emit('password_required', {
+            message: err.message,
+            code: err.code,
+            roomId
+          });
+        } else {
+          socket.emit('error_message', {
+            message: err.message,
+            code: err.code || 'ERROR',
+            roomId
+          });
+        }
       }
     });
 
     // 创建房间
-    socket.on('create_room', async ({ roomName, username, userId, isTemporary, isVisible, bitrate }) => {
+    socket.on('create_room', async ({ roomName, username, userId, isTemporary, isVisible, bitrate, password }) => {
       try {
         const room = roomManager.createRoom(
           roomName,
           username,
-          { isTemporary, isVisible, bitrate },
+          { isTemporary, isVisible, bitrate, password },
           socket.id,
           userId
         );
 
         socket.join(`room:${room.id}`);
-        await roomManager.addMember(room.id, socket.id, username, userId);
+        await roomManager.addMember(room.id, socket.id, username, userId, password);
 
         socket.emit('created_room_success', { roomId: room.id });
         io.to(`room:${room.id}`).emit('room_state', roomManager.getRoomState(room));
+        io.emit('rooms_updated', roomManager.listRooms());
+      } catch (err) {
+        socket.emit('error_message', { message: err.message });
+      }
+    });
+
+    // 房主删除房间 (从服务器彻底销毁)
+    socket.on('delete_room', ({ roomId }) => {
+      try {
+        const room = roomManager.getRoom(roomId);
+        if (!room) {
+          return socket.emit('error_message', { message: '房间不存在' });
+        }
+        if (!roomManager.isOwner(room, socket.id)) {
+          return socket.emit('error_message', { message: '权限不足：只有房主可以删除房间' });
+        }
+
+        roomManager.deleteRoom(roomId, socket.id);
+        io.to(`room:${roomId}`).emit('room_deleted', {
+          roomId,
+          message: '房主已删除该房间'
+        });
         io.emit('rooms_updated', roomManager.listRooms());
       } catch (err) {
         socket.emit('error_message', { message: err.message });

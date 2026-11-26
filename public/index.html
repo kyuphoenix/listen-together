@@ -85,6 +85,16 @@
               <option value="999000">999kbps (无损品质 / lossless)</option>
             </select>
           </div>
+          <div class="form-group checkbox-group" style="margin-top: 6px;">
+            <label style="display: flex; align-items: center; gap: 8px; cursor: pointer;">
+              <input type="checkbox" id="createRoomNeedPwd">
+              <span>设置房间加入密码 (保护私密空间)</span>
+            </label>
+          </div>
+          <div class="form-group hidden" id="createRoomPwdGroup">
+            <label for="createRoomPassword">房间访问密码</label>
+            <input type="password" id="createRoomPassword" placeholder="设置房间密码 (他人加入时需输入)" maxlength="20">
+          </div>
           <button id="createRoomBtn" class="btn btn-primary btn-block" style="margin-top: 10px;">立即创建并进入</button>
         </div>
 
@@ -103,12 +113,27 @@
             <label for="joinNickname">你的昵称</label>
             <input type="text" id="joinNickname" placeholder="输入你的听友昵称" maxlength="12">
           </div>
+          <div class="form-group">
+            <label for="joinRoomPassword">房间密码 (选填)</label>
+            <input type="password" id="joinRoomPassword" placeholder="无密码房间无需填写" maxlength="20">
+          </div>
           <button id="joinRoomBtn" class="btn btn-secondary btn-block">加入房间</button>
         </div>
       </div>
 
+      <!-- 我创建的房间 (浏览器本地记录) -->
+      <section class="my-rooms-section hidden" id="myCreatedRoomsSection">
+        <div class="section-title-bar">
+          <div class="section-title-with-badge">
+            <h3>👑 我创建的房间</h3>
+            <span class="badge badge-role role-owner" style="font-size: 11px; margin-left: 8px;">我的专属空间</span>
+          </div>
+        </div>
+        <div id="myCreatedRoomsList" class="my-rooms-grid"></div>
+      </section>
+
       <!-- 我加入过的房间 (浏览器本地存储) -->
-      <section class="my-rooms-section" id="myRoomsSection">
+      <section class="my-rooms-section" id="myJoinedRoomsSection">
         <div class="section-title-bar">
           <div class="section-title-with-badge">
             <h3>🕒 我加入过的房间</h3>
@@ -116,7 +141,7 @@
           </div>
           <button id="clearMyRoomsBtn" class="btn btn-ghost btn-sm" title="清空本地记录">清空历史</button>
         </div>
-        <div id="myRoomsList" class="my-rooms-grid">
+        <div id="myJoinedRoomsList" class="my-rooms-grid">
           <div class="empty-hint">加载本地已加入房间中...</div>
         </div>
       </section>
@@ -155,6 +180,7 @@
         <div class="room-actions">
           <button id="openMembersBtn" class="btn btn-outline btn-sm">👥 成员与权限 (<span id="memberCountLabel">1</span>)</button>
           <button id="openSettingsBtn" class="btn btn-outline btn-sm hidden">⚙️ 房间设置</button>
+          <button id="deleteRoomTopBtn" class="btn btn-outline btn-sm hidden" style="color:#ef4444;border-color:rgba(239,68,68,0.4);" title="彻底删除房间">🗑️ 删除房间</button>
           <button id="copyInviteBtn" class="btn btn-outline btn-sm">复制链接</button>
         </div>
       </div>
@@ -313,8 +339,32 @@
               <option value="false">🔒 私密 (不在大厅展示，凭房间号邀请进入)</option>
             </select>
           </div>
-          <div style="margin-top: 20px; text-align: right;">
+          <div style="margin-top: 24px; padding-top: 16px; border-top: 1px solid var(--border-color); display: flex; justify-content: space-between; align-items: center;">
+            <button id="deleteRoomBtn" class="btn btn-outline btn-sm" style="color: #ef4444; border-color: rgba(239, 68, 68, 0.4);">🗑️ 删除并解散房间</button>
             <button id="saveRoomSettingsBtn" class="btn btn-primary">保存设置</button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- 弹窗 3：密码输入模态框 -->
+    <div id="passwordPromptModal" class="modal-overlay hidden">
+      <div class="modal-card glass-card" style="max-width: 400px;">
+        <div class="modal-header">
+          <h3>🔒 房间密码验证</h3>
+          <button class="modal-close-btn" id="closePwdModalBtn">✕</button>
+        </div>
+        <div class="modal-body">
+          <p class="modal-desc" id="pwdModalDesc">
+            该音乐房间设有访问密码，请输入密码进入：
+          </p>
+          <div class="form-group">
+            <label for="promptRoomPassword">访问密码</label>
+            <input type="password" id="promptRoomPassword" placeholder="输入房间密码" maxlength="20">
+          </div>
+          <div style="margin-top: 20px; display: flex; justify-content: flex-end; gap: 10px;">
+            <button id="cancelPromptPasswordBtn" class="btn btn-ghost btn-sm">取消</button>
+            <button id="submitPromptPasswordBtn" class="btn btn-primary btn-sm">验证并进入</button>
           </div>
         </div>
       </div>
@@ -415,6 +465,11 @@
                 <label for="cfgMaxPlaylist">单房间歌单容量上限 (首)</label>
                 <input type="number" id="cfgMaxPlaylist" min="10" max="500" value="100">
               </div>
+            </div>
+            <div class="form-group" style="margin-top: 14px;">
+              <label for="cfgMaxInactiveDays">长期房间无人加入自动清理 (天数 / n天)</label>
+              <input type="number" id="cfgMaxInactiveDays" min="1" max="365" value="7">
+              <small class="form-hint">长期房间超过 n 天没有人加入时，系统定时任务将自动彻底删除该房间以释放资源</small>
             </div>
 
             <div style="margin-top: 24px; text-align: right;">
