@@ -4,12 +4,21 @@
   <meta charset="UTF-8">
   <meta name="referrer" content="no-referrer">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <base href="/">
   <title>一起听 - 同步音乐空间 (Listen Together)</title>
-  <link rel="stylesheet" href="style.css">
+  <link rel="stylesheet" href="/style.css">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Noto+Sans+SC:wght@400;500;600;700&display=swap" rel="stylesheet">
   <script src="/socket.io/socket.io.js"></script>
+  <script>
+    if (window.location.pathname.startsWith('/admin/')) {
+      document.documentElement.classList.add('admin-entry');
+    }
+  </script>
+  <style>
+    html.admin-entry #lobbyView { display: none !important; }
+  </style>
 </head>
 <body>
   <div class="app-container">
@@ -385,7 +394,7 @@
           </div>
           <div class="admin-login-actions">
             <button id="adminLoginBtn" class="btn btn-primary btn-block">安全验证并登入</button>
-            <a href="#/" class="btn btn-ghost btn-block" style="margin-top: 8px;">返回音乐前台</a>
+            <a href="/" class="btn btn-ghost btn-block" style="margin-top: 8px;">返回音乐前台</a>
           </div>
         </div>
       </div>
@@ -399,7 +408,7 @@
             </div>
           </div>
           <div class="admin-top-actions">
-            <a href="#/" class="btn btn-outline btn-sm">🎧 返回听歌大厅</a>
+            <a href="/" class="btn btn-outline btn-sm">🎧 返回听歌大厅</a>
             <button id="adminLogoutBtn" class="btn btn-secondary btn-sm">退出登录</button>
           </div>
         </div>
@@ -449,10 +458,10 @@
             <div class="form-group">
               <label for="cfgAdminPath">管理后台入口路径 (adminPath)</label>
               <div style="display:flex;align-items:center;gap:6px;">
-                <span style="color:var(--text-muted);font-size:14px;font-weight:600;">/#/</span>
+                <span style="color:var(--text-muted);font-size:14px;font-weight:600;">/admin/</span>
                 <input type="text" id="cfgAdminPath" placeholder="admin" style="flex:1;">
               </div>
-              <small class="form-hint">网站部署者可在此自定义入口路由（例如 my_secret_admin）。前端不暴露任何入口链接，只有访问指定路径才可进入</small>
+              <small class="form-hint">网站部署者可在此自定义入口路由（例如 my_secret_admin，访问完整路径为 /admin/my_secret_admin）。前端不暴露任何入口链接，只有访问指定路径才可进入</small>
             </div>
 
             <h3 class="panel-section-title" style="margin-top: 24px;">房间与广播参数配置</h3>
@@ -517,6 +526,6 @@
     <audio id="audioPlayer" preload="auto"></audio>
   </div>
 
-  <script type="module" src="js/main.js"></script>
+  <script type="module" src="/js/main.js"></script>
 </body>
 </html>

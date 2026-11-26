@@ -33,6 +33,20 @@ roomManager.setIo(io);
 app.use('/api/admin', adminRoutes);
 app.use('/api', apiRoutes);
 
+// 管理后台专属路径处理：仅在访问 /admin/:secretPath 且 secretPath 匹配时返回单页，否则一律 404
+app.get('/admin/:secretPath', (req, res) => {
+  const secretPath = req.params.secretPath;
+  if (configService.verifyPath(secretPath)) {
+    return res.sendFile(path.join(__dirname, 'public', 'index.html'));
+  }
+  return res.status(404).send('404 Not Found');
+});
+
+// 单独访问 /admin 直接 404（避免泄露管理入口存在）
+app.get('/admin', (req, res) => {
+  res.status(404).send('404 Not Found');
+});
+
 // 注册 WebSocket 模块
 setupRoomSocketHandlers(io, roomManager);
 
@@ -42,7 +56,7 @@ server.listen(PORT, () => {
   console.log(`===============================================`);
   console.log(`🎵 一起听 (Listen Together) 服务已启动!`);
   console.log(`🌐 访问地址: http://localhost:${PORT}`);
-  console.log(`⚙️ 管理后台: http://localhost:${PORT}/#/${currentAdminPath} (由部署者配置，默认密码: admin)`);
+  console.log(`⚙️ 管理后台: http://localhost:${PORT}/admin/${currentAdminPath} (由部署者配置，默认密码: admin)`);
   console.log(`===============================================`);
 });
 

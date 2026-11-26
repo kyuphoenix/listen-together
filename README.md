@@ -439,13 +439,15 @@ state.roomVersion = syncData.version;
 
 ## 十二、部署者管理后台与隐蔽入口安全机制
 
-### 1. 隐蔽入口机制 (`adminPath`)
-为了防止管理后台暴露给普通访客，前台界面**不设置任何指向管理页面的可见链接**：
-- **默认访问入口**：客户端 Hash 路由 `/#/admin`；
-- **全格式容错支持**：支持 `/#/admin`、`#/admin`、`/#/admin/`、`#/admin/` 等多种输入格式，纯前端 SPA 路由接管，不依赖服务端重定向，防止在服务端公开接口或日志中暴露隐蔽后台；
-- **大小写与斜杠自适应**：服务端与客户端均内置路径归一化解析算法（`normalizePath`），自动消除前导 `#`、`/`、尾随斜杠以及大小写差异；
-- **自定义安全路径**：部署者可在管理后台将其更改为任意私密路径，例如 `/#/my_secret_console_2026`；
-- **鉴权拦截**：前端路由监听器在检测到 Hash 或路径变更时向 `/api/admin/verify-path` 发送验证请求，只有部署者配置的路径才会被渲染为管理视图，其余路径直接落入听歌大厅。
+### 1. 隐蔽入口机制 (`/admin/:secretPath`)
+为了防止管理后台暴露给普通访客，系统采用二级隐蔽动态路由设计，前台界面**不设置任何指向管理页面的可见链接**：
+- **默认访问入口**：`/admin/admin`（前缀固定为 `/admin/`，第二段取自配置项 `adminPath`，默认值为 `admin`）；
+- **动态自定义修改**：部署者可在管理后台将 `adminPath` 修改为任意私密字符串（例如修改为 `my_secret_2026`，则访问地址变为 `/admin/my_secret_2026`）；
+- **严格 404 隐藏防护**：
+  - 访问 `/admin`（缺少密钥段）直接返回 404 Not Found；
+  - 访问 `/admin/wrong_secret`（密钥段不匹配）直接返回 404 Not Found；
+  - 只有密钥段与配置匹配时，服务端才返回页面资源并进入管理员鉴权登录界面，杜绝网络扫描与探测；
+- **纯正路径支持**：完全摒弃旧版 `/#` 锚点路由，采用标准 HTTP 路径解析与前端路由协同。
 
 ### 2. 配置文件说明 (`config.json` 与 `config.example.json`)
 项目根目录提供一份带有规范默认值的配置模版 [config.example.json](file:///d:/Downloads/工具/一起听/config.example.json)：
@@ -472,7 +474,7 @@ state.roomVersion = syncData.version;
 ```
 **配置参数详解**：
 - `adminPassword`：初始管理员密码（首次启动后系统会自动计算 SHA-256 哈希存入 `adminPasswordHash`，并自动抹除明文项以保障安全）。
-- `adminPath`：自定义隐蔽管理后台路径（默认 `admin`，即访问 `/#/admin`）。
+- `adminPath`：自定义隐蔽管理后台入口后缀（默认 `admin`，即完整访问路径为 `/admin/admin`；修改为 `xxx` 后即变为 `/admin/xxx`）。
 - `api.preferBitrate`：解析歌曲直链时的首选音质（`128000` 标准 / `320000` 极高 / `999000` 无损）。
 - `api.enableUnblockMatch`：是否开启 VIP / 灰色无版权歌曲的全网智能解灰匹配。
 - `api.cookie`：网易云账号认证凭据（可选，支持填入 VIP 账号 Cookie 解锁高品质音源）。

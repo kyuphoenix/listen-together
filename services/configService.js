@@ -8,7 +8,7 @@ const TOKENS_FILE = path.join(__dirname, '..', 'data', 'admin_tokens.json');
 const DEFAULT_CONFIG = {
   adminPassword: process.env.ADMIN_PASSWORD || 'admin',
   adminPasswordHash: null,
-  adminPath: process.env.ADMIN_PATH || 'admin', // 部署者可自定义管理后台访问路径，默认 /#/admin
+  adminPath: process.env.ADMIN_PATH || 'admin', // 部署者可自定义管理后台访问路径，默认访问 /admin/admin
   api: {
     preferBitrate: 320000, // 320kbps
     enableUnblockMatch: true, // 是否开启解灰歌曲智能匹配
@@ -39,7 +39,12 @@ class ConfigService {
 
   normalizePath(p) {
     if (!p || typeof p !== 'string') return '';
-    return p.trim().replace(/^[#/]+/, '').replace(/[#/]+$/, '').toLowerCase();
+    let clean = p.trim().replace(/^[#/]+/, '').replace(/[#/]+$/, '').toLowerCase();
+    // 支持直接传入 /admin/:secretPath，提取出第二段 secretPath
+    if (clean.startsWith('admin/')) {
+      clean = clean.slice(6).replace(/^[#/]+/, '').replace(/[#/]+$/, '');
+    }
+    return clean;
   }
 
   load() {
@@ -62,7 +67,7 @@ class ConfigService {
           this.save();
         }
 
-        console.log(`[ConfigService] Loaded configuration from config.json (adminPath: /#/${this.config.adminPath})`);
+        console.log(`[ConfigService] Loaded configuration from config.json (adminPath: /admin/${this.config.adminPath})`);
       } else {
         if (this.config.adminPassword && !this.config.adminPasswordHash) {
           this.config.adminPasswordHash = this.hashPassword(this.config.adminPassword);

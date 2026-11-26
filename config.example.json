@@ -1,5 +1,5 @@
 {
-  "_comment": "一起听 (Listen Together) 示例配置文件。部署时可复制为 config.json 并根据需要修改。",
+  "_comment": "一起听 (Listen Together) 示例配置文件。adminPath 为管理后台入口后缀（访问完整路径为 /admin/<adminPath>，默认 /admin/admin）。部署时可复制为 config.json 并根据需要修改。",
   "adminPassword": "admin",
   "adminPasswordHash": null,
   "adminPath": "admin",

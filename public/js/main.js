@@ -31,6 +31,7 @@ function init() {
   setupSearchListeners();
   setupAdminListeners();
 
+  window.addEventListener('popstate', handleRoute);
   window.addEventListener('hashchange', handleRoute);
   handleRoute();
 }
@@ -41,20 +42,23 @@ function normalizeClientPath(p) {
 }
 
 /**
- * 客户端 Hash 与路径路由解析 (支持部署者自定义后台路径)
+ * 客户端路径路由解析 (支持 /admin/:secretPath 专属管理入口)
  */
 async function handleRoute() {
-  const hash = window.location.hash || '';
   const pathname = window.location.pathname || '/';
-  console.log('[Route] Current hash:', hash, 'pathname:', pathname);
+  const hash = window.location.hash || '';
+  console.log('[Route] Current pathname:', pathname, 'hash:', hash);
 
-  let candidatePath = normalizeClientPath(hash);
-  if (!candidatePath && pathname !== '/' && pathname !== '/index.html') {
-    candidatePath = normalizeClientPath(pathname);
+  let candidatePath = null;
+  if (pathname.startsWith('/admin/')) {
+    candidatePath = normalizeClientPath(pathname.slice(7));
+  } else if (hash.includes('admin')) {
+    candidatePath = normalizeClientPath(hash);
+    if (candidatePath.startsWith('admin/')) candidatePath = candidatePath.slice(6);
   }
 
-  // 若访问了非空 hash 路径，向后端验证是否为部署者配置的管理后台入口
-  if (candidatePath && !candidatePath.startsWith('room=')) {
+  // 若访问了非空管理路径，向后端验证是否为部署者配置的管理后台入口
+  if (candidatePath) {
     // 立即预先隐藏大厅视图，避免网络请求验证期间首屏闪烁大厅内容
     elements.lobbyView.classList.add('hidden');
     try {
@@ -249,8 +253,13 @@ function setupUIEventListeners() {
 
   // 点击 Logo 返回大厅
   elements.brandLogo.addEventListener('click', () => {
-    if (window.location.hash) {
-      window.location.hash = '#/';
+    if (window.location.pathname.startsWith('/admin')) {
+      window.location.href = '/';
+    } else {
+      if (window.location.hash) {
+        window.location.hash = '';
+      }
+      switchView('lobby');
     }
   });
 

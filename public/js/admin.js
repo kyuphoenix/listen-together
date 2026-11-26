@@ -42,7 +42,10 @@ export function setupAdminListeners() {
   });
 
   elements.saveConfigBtn.addEventListener('click', async () => {
-    const newAdminPath = elements.cfgAdminPath ? elements.cfgAdminPath.value.trim().replace(/^#?\/?/, '') : '';
+    let newAdminPath = elements.cfgAdminPath ? elements.cfgAdminPath.value.trim().replace(/^[#/]+/, '').replace(/[#/]+$/, '') : '';
+    if (newAdminPath.startsWith('admin/')) {
+      newAdminPath = newAdminPath.slice(6).replace(/^[#/]+/, '').replace(/[#/]+$/, '');
+    }
     const payload = {
       adminPath: newAdminPath || 'admin',
       api: {
@@ -68,7 +71,7 @@ export function setupAdminListeners() {
       if (data.success) {
         showToast('系统配置已成功保存并即时生效', 'success');
         if (newAdminPath) {
-          window.location.hash = '#/' + newAdminPath;
+          window.location.href = '/admin/' + newAdminPath;
         }
       } else {
         showToast(`保存失败: ${data.message}`, 'error');
