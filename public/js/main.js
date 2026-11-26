@@ -1,0 +1,184 @@
+/**
+ * 一起听 (Listen Together) 前端主入口与路由调度器
+ */
+
+import { state, elements } from './state.js';
+import { showToast, switchView, updateUrlRoom } from './utils.js';
+import { setupAudioPlayer, handlePlaybackSync } from './audioPlayer.js';
+import { setupSearchListeners } from './search.js';
+import { setupLobbyListeners, loadActiveRooms } from './lobby.js';
+import { setupRoomListeners, renderRoomState, joinRoom } from './room.js';
+import { setupAdminListeners, checkAdminAuth } from './admin.js';
+
+function init() {
+  elements.headerUsername.textContent = state.username;
+  elements.createNickname.value = state.username;
+  elements.joinNickname.value = state.username;
+
+  // 初始化 Socket.IO 客户端
+  state.socket = io();
+
+  setupSocketListeners();
+  setupUIEventListeners();
+  setupAudioPlayer();
+  setupLobbyListeners();
+  setupRoomListeners();
+  setupSearchListeners();
+  setupAdminListeners();
+
+  window.addEventListener('hashchange', handleRoute);
+  handleRoute();
+}
+
+/**
+ * 客户端 Hash 路由解析 (支持部署者自定义后台路径)
+ */
+async function handleRoute() {
+  const hash = window.location.hash || '#/';
+  console.log('[Route] Current hash:', hash);
+
+  const candidatePath = hash.replace(/^#\/?/, '').trim();
+
+  // 若访问了非空 hash 路径，向后端验证是否为部署者配置的管理后台入口
+  if (candidatePath && !candidatePath.startsWith('room=')) {
+    try {
+      const verifyRes = await fetch('/api/admin/verify-path', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ path: candidatePath })
+      });
+      const verifyData = await verifyRes.json();
+      if (verifyData.valid) {
+        elements.lobbyView.classList.add('hidden');
+        elements.roomView.classList.add('hidden');
+        elements.adminView.classList.remove('hidden');
+        elements.leaveRoomBtn.classList.add('hidden');
+
+        checkAdminAuth();
+        return;
+      }
+    } catch (e) {
+      console.warn('[Route] verify-path error:', e);
+    }
+  }
+
+  // 前台公开业务路由
+  elements.adminView.classList.add('hidden');
+  if (state.currentRoomId) {
+    switchView('room');
+  } else {
+    switchView('lobby');
+    const urlParams = new URLSearchParams(window.location.search);
+    const roomParam = urlParams.get('room');
+    if (roomParam) {
+      elements.joinRoomId.value = roomParam.toUpperCase();
+      joinRoom(roomParam.toUpperCase());
+    } else {
+      loadActiveRooms();
+    }
+  }
+}
+
+/**
+ * 全局 Socket.IO 消息监听与分发
+ */
+function setupSocketListeners() {
+  const socket = state.socket;
+
+  socket.on('connect', () => {
+    console.log('[Socket] Connected to server:', socket.id);
+  });
+
+  socket.on('joined_room_success', ({ roomId }) => {
+    state.currentRoomId = roomId;
+    switchView('room');
+    updateUrlRoom(roomId);
+    showToast(`成功加入房间 ${roomId}`, 'success');
+  });
+
+  socket.on('created_room_success', ({ roomId }) => {
+    state.currentRoomId = roomId;
+    switchView('room');
+    updateUrlRoom(roomId);
+    showToast(`房间创建成功！房间号: ${roomId}`, 'success');
+  });
+
+  socket.on('room_state', (roomState) => {
+    state.roomState = roomState;
+    renderRoomState(roomState);
+  });
+
+  socket.on('playback_sync', (syncData) => {
+    handlePlaybackSync(syncData);
+  });
+
+  socket.on('song_changed', ({ currentIndex, currentSong }) => {
+    showToast(`🎵 开始播放：《${currentSong.name}》`, 'info');
+  });
+
+  socket.on('system_notice', ({ message }) => {
+    showToast(message, 'info');
+  });
+
+  socket.on('error_message', ({ message }) => {
+    showToast(message, 'error');
+  });
+
+  socket.on('room_dissolved', () => {
+    showToast('当前房间已被销毁或解散', 'error');
+    state.currentRoomId = null;
+    state.roomState = null;
+    elements.audioPlayer.pause();
+    elements.audioPlayer.src = '';
+    updateUrlRoom(null);
+    switchView('lobby');
+    loadActiveRooms();
+  });
+}
+
+/**
+ * 顶部导航与公共 UI 交互
+ */
+function setupUIEventListeners() {
+  // 退出房间
+  elements.leaveRoomBtn.addEventListener('click', () => {
+    if (state.currentRoomId) {
+      state.socket.emit('leave_room', {
+        roomId: state.currentRoomId,
+        username: state.username,
+        userId: state.userId
+      });
+      state.currentRoomId = null;
+      state.roomState = null;
+      elements.audioPlayer.pause();
+      elements.audioPlayer.src = '';
+      updateUrlRoom(null);
+      switchView('lobby');
+      loadActiveRooms();
+      showToast('已退出当前房间', 'info');
+    }
+  });
+
+  // 点击 Logo 返回大厅
+  elements.brandLogo.addEventListener('click', () => {
+    if (window.location.hash) {
+      window.location.hash = '#/';
+    }
+  });
+
+  // 修改昵称
+  elements.userProfileArea.addEventListener('click', () => {
+    const newName = prompt('输入新昵称：', state.username);
+    if (newName && newName.trim()) {
+      state.username = newName.trim().substring(0, 12);
+      localStorage.setItem('listen_username', state.username);
+      elements.headerUsername.textContent = state.username;
+      elements.createNickname.value = state.username;
+      elements.joinNickname.value = state.username;
+      showToast(`昵称已更新为: ${state.username}`, 'success');
+    }
+  });
+}
+
+// 页面加载完成执行
+window.addEventListener('DOMContentLoaded', init);

@@ -1,0 +1,63 @@
+/**
+ * 工具函数模块
+ */
+
+import { elements } from './state.js';
+
+export function formatTime(seconds) {
+  if (isNaN(seconds) || seconds < 0) return '00:00';
+  const mins = Math.floor(seconds / 60);
+  const secs = Math.floor(seconds % 60);
+  return `${mins < 10 ? '0' : ''}${mins}:${secs < 10 ? '0' : ''}${secs}`;
+}
+
+export function escapeHtml(str) {
+  if (!str) return '';
+  return String(str)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
+export function showToast(message, type = 'info') {
+  if (!elements.toastContainer) return;
+  const toast = document.createElement('div');
+  toast.className = `toast toast-${type}`;
+  const icon = type === 'success' ? '✅' : type === 'error' ? '❌' : 'ℹ️';
+  toast.innerHTML = `<span>${icon}</span> <span>${escapeHtml(message)}</span>`;
+
+  elements.toastContainer.appendChild(toast);
+  setTimeout(() => {
+    toast.style.opacity = '0';
+    toast.style.transform = 'translateX(50px)';
+    toast.style.transition = 'all 0.3s ease';
+    setTimeout(() => toast.remove(), 300);
+  }, 3500);
+}
+
+export function switchView(viewName) {
+  if (viewName === 'room') {
+    elements.lobbyView.classList.remove('active-view');
+    elements.lobbyView.classList.add('hidden');
+    elements.roomView.classList.remove('hidden');
+    elements.roomView.classList.add('active-view');
+    elements.leaveRoomBtn.classList.remove('hidden');
+  } else {
+    elements.roomView.classList.remove('active-view');
+    elements.roomView.classList.add('hidden');
+    elements.lobbyView.classList.remove('hidden');
+    elements.lobbyView.classList.add('active-view');
+    elements.leaveRoomBtn.classList.add('hidden');
+  }
+}
+
+export function updateUrlRoom(roomId) {
+  const url = new URL(window.location);
+  if (roomId) {
+    url.searchParams.set('room', roomId);
+  } else {
+    url.searchParams.delete('room');
+  }
+  window.history.replaceState({}, '', url);
+}

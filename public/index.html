@@ -49,7 +49,7 @@
             <span class="icon">✨</span>
             <h3>创建新房间</h3>
           </div>
-          <p class="card-desc">生成你的专属音乐房间，邀请好友一同聆听</p>
+          <p class="card-desc">生成你的专属音乐房间，自定义权限与房间属性</p>
           <div class="form-group">
             <label for="createRoomName">房间名称</label>
             <input type="text" id="createRoomName" placeholder="例如：深夜治愈放映室" maxlength="20">
@@ -58,7 +58,31 @@
             <label for="createNickname">你的昵称</label>
             <input type="text" id="createNickname" placeholder="输入你的听友昵称" maxlength="12">
           </div>
-          <button id="createRoomBtn" class="btn btn-primary btn-block">立即创建并进入</button>
+          <div class="form-row-2">
+            <div class="form-group">
+              <label for="createRoomType">房间类型</label>
+              <select id="createRoomType" class="admin-select">
+                <option value="false">💾 普通房间 (离线保存进度)</option>
+                <option value="true">⚡ 临时房间 (全员离线销毁)</option>
+              </select>
+            </div>
+            <div class="form-group">
+              <label for="createRoomVisible">大厅可见性</label>
+              <select id="createRoomVisible" class="admin-select">
+                <option value="true">🌐 公开 (大厅可见)</option>
+                <option value="false">🔒 私密 (凭码进入)</option>
+              </select>
+            </div>
+          </div>
+          <div class="form-group">
+            <label for="createRoomBitrate">初始播放音质</label>
+            <select id="createRoomBitrate" class="admin-select">
+              <option value="320000">320kbps (极高品质 / exhigh)</option>
+              <option value="128000">128kbps (标准品质 / standard)</option>
+              <option value="999000">999kbps (无损品质 / lossless)</option>
+            </select>
+          </div>
+          <button id="createRoomBtn" class="btn btn-primary btn-block" style="margin-top: 10px;">立即创建并进入</button>
         </div>
 
         <!-- 加入房间卡片 -->
@@ -83,7 +107,7 @@
       <!-- 活跃房间列表 -->
       <section class="active-rooms-section">
         <div class="section-title-bar">
-          <h3>🔥 活跃房间</h3>
+          <h3>🔥 活跃房间 (公开)</h3>
           <button id="refreshRoomsBtn" class="btn btn-ghost btn-sm">刷新列表</button>
         </div>
         <div id="roomsList" class="rooms-grid">
@@ -97,21 +121,24 @@
       <!-- 房间顶部信息栏 -->
       <div class="room-top-bar glass-card">
         <div class="room-info">
-          <h2 id="roomTitle">音乐房间</h2>
+          <div class="room-title-line">
+            <h2 id="roomTitle">音乐房间</h2>
+            <span class="badge badge-role" id="myRoleBadge">👤 成员</span>
+          </div>
           <div class="room-badges">
             <span class="badge badge-code" id="roomIdBadge" title="点击复制房间号">
               房间号: <strong id="roomDisplayId">------</strong> 📋
             </span>
-            <span class="badge badge-members" id="memberCountBadge">
-              👥 1 人在线
-            </span>
-            <span class="badge badge-sync" id="syncStatusBadge">
-              🟢 后端时钟同步中
-            </span>
+            <span class="badge badge-type" id="roomTypeBadge">💾 长期房间</span>
+            <span class="badge badge-visible" id="roomVisibleBadge">🌐 公开</span>
+            <span class="badge badge-bitrate" id="roomBitrateBadge">🎧 320k</span>
+            <span class="badge badge-sync" id="syncStatusBadge">🟢 时钟同步中</span>
           </div>
         </div>
         <div class="room-actions">
-          <button id="copyInviteBtn" class="btn btn-outline btn-sm">复制邀请链接</button>
+          <button id="openMembersBtn" class="btn btn-outline btn-sm">👥 成员与权限 (<span id="memberCountLabel">1</span>)</button>
+          <button id="openSettingsBtn" class="btn btn-outline btn-sm hidden">⚙️ 房间设置</button>
+          <button id="copyInviteBtn" class="btn btn-outline btn-sm">复制链接</button>
         </div>
       </div>
 
@@ -151,10 +178,15 @@
           </div>
 
           <!-- 播放控制台 -->
-          <div class="player-controls">
-            <button id="prevSongBtn" class="ctrl-btn" title="上一首">⏮</button>
-            <button id="playPauseBtn" class="ctrl-btn play-main-btn" title="播放 / 暂停">▶</button>
-            <button id="nextSongBtn" class="ctrl-btn" title="下一首">⏭</button>
+          <div class="player-controls-area">
+            <div class="player-controls" id="playerControls">
+              <button id="prevSongBtn" class="ctrl-btn" title="上一首">⏮</button>
+              <button id="playPauseBtn" class="ctrl-btn play-main-btn" title="播放 / 暂停">▶</button>
+              <button id="nextSongBtn" class="ctrl-btn" title="下一首">⏭</button>
+            </div>
+            <div id="memberControlNotice" class="permission-notice hidden">
+              ℹ️ 听歌模式（由房主/管理员控制播放，成员可自由搜歌添加）
+            </div>
           </div>
 
           <!-- 音量控制与直链提示 -->
@@ -183,7 +215,7 @@
           <!-- 歌单列表内容区 -->
           <div class="tab-content active" id="tabPlaylistContent">
             <div class="playlist-toolbar">
-              <span class="hint-text">💡 可点击上下箭头或拖动调整播放顺序</span>
+              <span class="hint-text" id="playlistHintText">💡 可点击上下箭头或拖动调整播放顺序</span>
             </div>
             <div class="playlist-items" id="playlistContainer">
               <div class="empty-state">
@@ -194,7 +226,7 @@
             </div>
           </div>
 
-          <!-- 搜索添加内容区 -->
+          <!-- 搜索添加内容区 (全体成员可用) -->
           <div class="tab-content" id="tabSearchContent">
             <div class="search-bar-wrap">
               <input type="text" id="searchInput" placeholder="搜索歌曲名、歌手、专辑 (如: 周杰伦、海阔天空)...">
@@ -219,9 +251,60 @@
       </div>
     </main>
 
+    <!-- 弹窗 1：成员与权限管理模态框 -->
+    <div id="membersModal" class="modal-overlay hidden">
+      <div class="modal-card glass-card">
+        <div class="modal-header">
+          <h3>👥 房间成员与权限管理</h3>
+          <button class="modal-close-btn" id="closeMembersModalBtn">✕</button>
+        </div>
+        <div class="modal-body">
+          <p class="modal-desc">
+            房主拥有最高权限并可任免管理员；管理员与房主可控制播放与歌单；普通成员可听歌并搜歌添加。
+          </p>
+          <div class="members-list-wrapper" id="membersListContainer">
+            <!-- 动态渲染成员列表 -->
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- 弹窗 2：房主专属房间设置模态框 -->
+    <div id="roomSettingsModal" class="modal-overlay hidden">
+      <div class="modal-card glass-card">
+        <div class="modal-header">
+          <h3>⚙️ 房间专属设置 (房主权限)</h3>
+          <button class="modal-close-btn" id="closeSettingsModalBtn">✕</button>
+        </div>
+        <div class="modal-body">
+          <div class="form-group">
+            <label for="setRoomName">房间名称</label>
+            <input type="text" id="setRoomName" maxlength="30">
+          </div>
+          <div class="form-group">
+            <label for="setRoomBitrate">房间播放音质 (对后续和当前播放歌曲生效)</label>
+            <select id="setRoomBitrate" class="admin-select">
+              <option value="320000">320kbps (极高品质 / exhigh)</option>
+              <option value="128000">128kbps (标准品质 / standard)</option>
+              <option value="999000">999kbps (无损品质 / lossless)</option>
+            </select>
+          </div>
+          <div class="form-group">
+            <label for="setRoomVisible">大厅可见性</label>
+            <select id="setRoomVisible" class="admin-select">
+              <option value="true">🌐 公开 (在大厅展示供听友发现)</option>
+              <option value="false">🔒 私密 (不在大厅展示，凭房间号邀请进入)</option>
+            </select>
+          </div>
+          <div style="margin-top: 20px; text-align: right;">
+            <button id="saveRoomSettingsBtn" class="btn btn-primary">保存设置</button>
+          </div>
+        </div>
+      </div>
+    </div>
+
     <!-- 视图 3：/#/admin 管理控制台视图 -->
     <main id="adminView" class="view-panel hidden">
-      <!-- 1. 管理员登录卡片 (未鉴权时显示) -->
       <div id="adminLoginBox" class="admin-login-wrapper">
         <div class="card glass-card admin-login-card">
           <div class="card-header">
@@ -240,7 +323,6 @@
         </div>
       </div>
 
-      <!-- 2. 管理员主控制面板 (已鉴权时显示) -->
       <div id="adminDashboardBox" class="admin-dashboard hidden">
         <div class="admin-top-bar glass-card">
           <div class="admin-header-title">
@@ -255,14 +337,12 @@
           </div>
         </div>
 
-        <!-- 管理选项卡 -->
         <div class="admin-tabs-bar">
           <button class="admin-tab-btn active" data-tab="config">⚙️ API 与服务配置</button>
           <button class="admin-tab-btn" data-tab="rooms">🏠 活跃房间管理</button>
           <button class="admin-tab-btn" data-tab="security">🔑 密码与安全</button>
         </div>
 
-        <!-- 选项卡 1：API 与系统配置 -->
         <div class="admin-tab-panel active" id="adminTabConfig">
           <div class="glass-card">
             <h3 class="panel-section-title">网易云音乐 API 配置</h3>
@@ -326,7 +406,6 @@
           </div>
         </div>
 
-        <!-- 选项卡 2：活跃房间监控与管理 -->
         <div class="admin-tab-panel" id="adminTabRooms">
           <div class="glass-card">
             <div class="section-title-bar">
@@ -339,7 +418,6 @@
           </div>
         </div>
 
-        <!-- 选项卡 3：管理员密码修改 -->
         <div class="admin-tab-panel" id="adminTabSecurity">
           <div class="glass-card" style="max-width: 500px; margin: 0 auto;">
             <h3 class="panel-section-title">修改管理员密码</h3>
@@ -367,6 +445,6 @@
     <audio id="audioPlayer" preload="auto"></audio>
   </div>
 
-  <script src="app.js"></script>
+  <script type="module" src="js/main.js"></script>
 </body>
 </html>

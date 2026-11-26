@@ -116,7 +116,7 @@ async function runTests() {
     }, () => resolve());
   });
 
-  // Socket B triggers reorder (move song 1 to index 0)
+  // Socket A (the room owner) triggers reorder (move song 1 to index 0)
   await new Promise(resolve => {
     socketA.once('room_state', (state) => {
       console.log('Socket A received reordered playlist:');
@@ -124,12 +124,12 @@ async function runTests() {
       resolve();
     });
 
-    console.log('Socket B reordering playlist (1 -> 0)...');
-    socketB.emit('reorder_playlist', {
+    console.log('Socket A reordering playlist (1 -> 0)...');
+    socketA.emit('reorder_playlist', {
       roomId: testRoomId,
       fromIndex: 1,
       toIndex: 0,
-      username: '用户B'
+      username: '用户A'
     });
   });
 
