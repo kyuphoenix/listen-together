@@ -6,7 +6,8 @@
   "type": "commonjs",
   "scripts": {
     "start": "node server.js",
-    "test": "node test_server.js"
+    "test": "node tests/test_architectural_enhancements.js",
+    "test:all": "node tests/test_architectural_enhancements.js ; node tests/test_passwords_and_deletion.js ; node tests/test_fingerprint.js ; node tests/test_local_rooms_and_server_storage.js"
   },
   "keywords": [
     "music",

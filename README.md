@@ -531,20 +531,20 @@ state.roomVersion = syncData.version;
 
 ```bash
 # 1. 验证 5 大架构增强：锚点时钟、缓冲起播对齐、竞态版本号、状态持久化落盘与密码哈希加固
-node test_architectural_enhancements.js
+node tests/test_architectural_enhancements.js
 
 # 2. 验证房间密码机制、房主删除、错误类型精准区分、超时清理等全部逻辑 (12项全通)
-node test_passwords_and_deletion.js
+node tests/test_passwords_and_deletion.js
 
 # 3. 验证浏览器指纹计算、恒定不变性与断线重连身份认领
-node test_fingerprint.js
+node tests/test_fingerprint.js
 
 # 4. 验证本地存储分流与服务端零普通用户信息存储
-node test_local_rooms_and_server_storage.js
+node tests/test_local_rooms_and_server_storage.js
 
 # 5. 验证三级角色权限、普通成员按钮隐藏与房间挂起恢复
-node test_roles_and_rooms.js
+node tests/test_roles_and_rooms.js
 
 # 6. 验证管理后台隐蔽入口、Token 鉴权与配置热生效
-node test_admin.js
+node tests/test_admin.js
 ```

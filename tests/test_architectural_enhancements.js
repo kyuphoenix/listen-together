@@ -15,13 +15,13 @@ const express = require('express');
 const { Server } = require('socket.io');
 const ioClient = require('socket.io-client');
 
-const roomManager = require('./services/roomManager');
-const configService = require('./services/configService');
-const setupRoomSocketHandlers = require('./sockets/roomSocketHandler');
-const apiRoutes = require('./routes/apiRoutes');
-const adminRoutes = require('./routes/adminRoutes');
+const roomManager = require('../services/roomManager');
+const configService = require('../services/configService');
+const setupRoomSocketHandlers = require('../sockets/roomSocketHandler');
+const apiRoutes = require('../routes/apiRoutes');
+const adminRoutes = require('../routes/adminRoutes');
 
-const ROOMS_STORAGE_FILE = path.join(__dirname, 'data', 'rooms_storage.json');
+const ROOMS_STORAGE_FILE = path.join(__dirname, '..', 'data', 'rooms_storage.json');
 
 async function runTests() {
   console.log('=== 开始执行 5 大架构增强与安全加固自动化验证 ===\n');
@@ -205,7 +205,7 @@ async function runTests() {
     console.log('✔ 测试 4 通过: 房间与管理员密码全面实施 SHA-256 哈希化存储防护\n');
 
     // -------------------------------------------------------------
-    // 5. 验证缓冲与直链兜底分段代理 (Stream Fallback Endpoint)
+    // 5. 验证缓冲与直链兜底分段流代理 (/api/stream)
     // -------------------------------------------------------------
     console.log('--- 5. 验证直链兜底分段流代理 (/api/stream) ---');
     const streamRes = await new Promise((resolve) => {

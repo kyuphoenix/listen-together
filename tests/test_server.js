@@ -1,5 +1,7 @@
 const http = require('http');
+const path = require('path');
 const ioClient = require('socket.io-client');
+const { spawn } = require('child_process');
 
 // Run tests against the server
 async function runTests() {
@@ -133,7 +135,7 @@ async function runTests() {
     });
   });
 
-  // Wait for playback_sync
+  // Wait for playback_sync or room_state
   console.log('\n--- 5. Testing Playback Seconds Sync ---');
   await new Promise(resolve => {
     socketB.once('playback_sync', (sync) => {
@@ -143,6 +145,12 @@ async function runTests() {
         isPlaying: sync.isPlaying
       });
       resolve();
+    });
+    // In event-driven clock sync, seek triggers sync immediately
+    socketA.emit('seek_playback', {
+      roomId: testRoomId,
+      seconds: 5,
+      username: '用户A'
     });
   });
 
@@ -169,8 +177,10 @@ function fetchJson(url) {
 }
 
 // Start server in background then run tests
-const { spawn } = require('child_process');
-const serverProc = spawn('node', ['server.js'], { stdio: 'pipe' });
+const serverProc = spawn('node', [path.join(__dirname, '..', 'server.js')], {
+  cwd: path.join(__dirname, '..'),
+  stdio: 'pipe'
+});
 
 serverProc.stdout.on('data', (d) => {
   const str = d.toString();

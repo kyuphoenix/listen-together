@@ -159,7 +159,7 @@ async function runTests() {
   console.log('✅ Uniqueness check passed: 4 different browsers produced 4 distinct unique user identifiers!');
 
   console.log('\n--- 3. Testing RoomManager Identity Recognition via Fingerprint ---');
-  const roomManager = require('./services/roomManager');
+  const roomManager = require('../services/roomManager');
   const testRoom = roomManager.createRoom('指纹测试房间', '房主听友', {}, 'socket_host_01', userA.userId);
   await roomManager.addMember(testRoom.id, 'socket_host_01', userA.defaultUsername, userA.userId);
 
@@ -193,6 +193,7 @@ async function runTests() {
   roomManager.dissolveRoom(testRoom.id);
 
   console.log('\n=== ALL BROWSER FINGERPRINT IDENTIFIER TESTS PASSED! ===\n');
+  process.exit(0);
 }
 
 runTests().catch(err => {

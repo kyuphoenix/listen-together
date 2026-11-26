@@ -5,7 +5,7 @@
  */
 
 const assert = require('assert');
-const roomManager = require('./services/roomManager');
+const roomManager = require('../services/roomManager');
 
 // 模拟客户端浏览器 localStorage 与 localRooms 逻辑
 class MockLocalStorage {

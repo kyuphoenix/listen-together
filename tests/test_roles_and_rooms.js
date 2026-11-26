@@ -1,4 +1,5 @@
 const http = require('http');
+const path = require('path');
 const ioClient = require('socket.io-client');
 const { spawn } = require('child_process');
 
@@ -266,7 +267,11 @@ async function runTests() {
 }
 
 // Start server and run tests
-const serverProc = spawn('node', ['server.js'], { stdio: 'pipe' });
+const serverProc = spawn('node', [path.join(__dirname, '..', 'server.js')], {
+  cwd: path.join(__dirname, '..'),
+  stdio: 'pipe'
+});
+
 serverProc.stdout.on('data', (d) => {
   if (d.toString().includes('服务已启动')) {
     setTimeout(async () => {

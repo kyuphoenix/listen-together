@@ -8,11 +8,11 @@ const { Server } = require('socket.io');
 const ioClient = require('socket.io-client');
 const assert = require('assert');
 
-const roomManager = require('./services/roomManager');
-const configService = require('./services/configService');
-const setupRoomSocketHandlers = require('./sockets/roomSocketHandler');
-const apiRoutes = require('./routes/apiRoutes');
-const adminRoutes = require('./routes/adminRoutes');
+const roomManager = require('../services/roomManager');
+const configService = require('../services/configService');
+const setupRoomSocketHandlers = require('../sockets/roomSocketHandler');
+const apiRoutes = require('../routes/apiRoutes');
+const adminRoutes = require('../routes/adminRoutes');
 
 async function runTests() {
   console.log('=== 开始执行房间密码与删除销毁自动化验证 ===\n');
@@ -252,7 +252,7 @@ async function runTests() {
     // 情况 A: 距离最后活跃仅 3 天，n = 7 天 -> 不应删除
     inactiveRoom.lastJoinedAt = Date.now() - (3 * 24 * 3600 * 1000);
     roomManager.checkInactiveRooms(7);
-    assert.strictEqual(roomManager.getRoom(inactiveRoom.id) !== undefined, true, '活跃期内不应删除');
+    assert.strictEqual(roomManager.getRoom(inactiveRoom.id) !== null, true, '活跃期内不应删除');
     console.log('  3天未加入 (阈值7天): 未被清理，房间完好保留');
 
     // 情况 B: 距离最后活跃已 8 天，n = 7 天 -> 触发自动删除
