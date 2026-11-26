@@ -637,8 +637,6 @@ class RoomManager {
         version: room.version
       });
     }
-
-    if (!room.isTemporary) this.savePersistentRooms();
   }
 
   playSongAt(roomId, index, callerSocketId) {
@@ -675,7 +673,6 @@ class RoomManager {
     room.version++;
     room.lastUpdateTimestamp = Date.now();
 
-    if (!room.isTemporary) this.savePersistentRooms();
     return room;
   }
 
@@ -695,7 +692,6 @@ class RoomManager {
     room.version++;
     room.lastUpdateTimestamp = Date.now();
 
-    if (!room.isTemporary) this.savePersistentRooms();
     return room;
   }
 

@@ -107,9 +107,10 @@ async function runTests() {
     assert.strictEqual(roomA.version, initialVersion + 1, 'seek 操作应自增版本号');
     assert.strictEqual(roomA.anchorSeconds, 60, 'seek 后 anchorSeconds 应更新为 60');
 
-    // 模拟多次极速并发异步切歌，验证版本控制丢弃过期请求
+    // 模拟歌单添加新歌曲并持久化
     roomA.playlist.push({ uid: 'song_2', id: 222, name: '歌曲二', duration: 180 });
     roomA.playlist.push({ uid: 'song_3', id: 333, name: '歌曲三', duration: 210 });
+    roomManager.savePersistentRooms();
 
     const advancePromise1 = roomManager.resolveSongAndAdvance(roomA, 1);
     const advancePromise2 = roomManager.resolveSongAndAdvance(roomA, 2); // 紧接着切第三首

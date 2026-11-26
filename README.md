@@ -383,8 +383,7 @@ state.roomVersion = syncData.version;
      - `token TEXT PRIMARY KEY`：32 字节高强度随机十六进制令牌；
      - `created_at INTEGER`：生成时间戳；
      - `expires_at INTEGER`：过期时间戳（默认 24 小时）。
-- **临时房间排他原则**：临时房间（`isTemporary: true`）严格恪守阅后即焚原则，仅保留在 Node.js 内存 Map 中，绝不写入 SQLite 数据库；
-- **平滑自动迁移机制**：服务初次启动或升级时，[services/db.js](file:///d:/Downloads/工具/一起听/services/db.js) 会自动检测 `data/` 目录下遗留的旧版 `rooms_storage.json` 与 `admin_tokens.json`，若存在则一次性导入 SQLite 数据库，并自动清除废弃的 JSON 文件。
+- **临时房间排他原则**：临时房间（`isTemporary: true`）严格恪守阅后即焚原则，仅保留在 Node.js 内存 Map 中，绝不写入 SQLite 数据库。
 
 ### 3. 服务端重启无感恢复
 当 Node.js 进程重启（更新升级或崩溃自愈）：
@@ -592,7 +591,7 @@ state.roomVersion = syncData.version;
 项目配备了 8 套自动化测试脚本，全面覆盖从单元逻辑、SQLite 底层持久化到并发网络竞态的全链路验证：
 
 ```bash
-# 1. 验证 SQLite 数据库持久化：长期房间写入、临时房间排他、歌单与状态落盘、重启恢复、删除清理、Token 鉴权生命周期与旧 JSON 自动平滑迁移
+# 1. 验证 SQLite 数据库持久化：长期房间写入、临时房间排他、歌单与状态落盘、重启恢复、删除清理与 Token 鉴权生命周期
 node tests/test_sqlite_storage.js
 
 # 2. 验证 5 大架构增强：锚点时钟、缓冲起播对齐、竞态版本号、SQLite 持久化落盘与密码哈希加固

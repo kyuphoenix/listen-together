@@ -134,53 +134,6 @@ async function runSqliteTests() {
   assert.strictEqual(configService.validateToken(token), false, 'SQLite 中吊销状态保持一致');
   console.log('✔ 管理员 Token 会话在 SQLite 中增删查生命周期验证通过');
 
-  // 7. 验证旧 JSON 文件自动迁移与清理机制
-  console.log('\n--- 7. 验证旧版 JSON 文件自动平滑迁移至 SQLite ---');
-  const dummyLegacyFile = path.join(__dirname, '..', 'data', 'rooms_storage.json');
-  const dummyTokensFile = path.join(__dirname, '..', 'data', 'admin_tokens.json');
-  
-  // 清空 DB 方便测试迁移
-  db.clearPersistentRooms();
-  db.clearTokens();
-
-  // 写入旧格式 JSON
-  const dummyLegacyRooms = [{
-    id: 'MIG001',
-    name: '迁移测试房间',
-    createdAt: Date.now() - 10000,
-    lastJoinedAt: Date.now() - 5000,
-    playlist: [{ id: 999, name: '迁移老歌', duration: 180 }],
-    currentIndex: 0,
-    bitrate: 320000,
-    isTemporary: false
-  }];
-  fs.writeFileSync(dummyLegacyFile, JSON.stringify(dummyLegacyRooms, null, 2), 'utf-8');
-
-  const dummyLegacyTokens = [{
-    token: 'legacy_admin_token_test_1234567890',
-    createdAt: Date.now(),
-    expiresAt: Date.now() + 100000
-  }];
-  fs.writeFileSync(dummyTokensFile, JSON.stringify(dummyLegacyTokens, null, 2), 'utf-8');
-
-  // 触发自动迁移
-  db.migrateLegacyJson();
-
-  // 检查 SQLite 数据
-  const migratedRooms = db.getPersistentRooms();
-  assert.strictEqual(migratedRooms.length, 1);
-  assert.strictEqual(migratedRooms[0].id, 'MIG001');
-  assert.strictEqual(migratedRooms[0].name, '迁移测试房间');
-  assert.strictEqual(migratedRooms[0].playlist.length, 1);
-
-  const migratedTokens = db.loadTokens();
-  assert.strictEqual(migratedTokens.has('legacy_admin_token_test_1234567890'), true);
-
-  // 检查旧 JSON 文件是否已安全删除
-  assert.strictEqual(fs.existsSync(dummyLegacyFile), false, 'rooms_storage.json 应已被自动删除');
-  assert.strictEqual(fs.existsSync(dummyTokensFile), false, 'admin_tokens.json 应已被自动删除');
-  console.log('✔ 旧版 JSON 数据成功平滑迁移至 SQLite，且自动清理旧 JSON 文件');
-
   // 清理测试产生的数据
   db.clearPersistentRooms();
   db.clearTokens();

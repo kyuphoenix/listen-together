@@ -3,8 +3,6 @@ const path = require('path');
 const { DatabaseSync } = require('node:sqlite');
 
 const DB_PATH = process.env.DB_PATH || path.join(__dirname, '..', 'data', 'listen.db');
-const LEGACY_ROOMS_FILE = path.join(__dirname, '..', 'data', 'rooms_storage.json');
-const LEGACY_TOKENS_FILE = path.join(__dirname, '..', 'data', 'admin_tokens.json');
 
 class DatabaseService {
   constructor(dbPath = DB_PATH) {
@@ -16,7 +14,6 @@ class DatabaseService {
 
     this.db = new DatabaseSync(this.dbPath);
     this.init();
-    this.migrateLegacyJson();
   }
 
   init() {
@@ -96,59 +93,6 @@ class DatabaseService {
     this.stmtDeleteToken = this.db.prepare('DELETE FROM admin_tokens WHERE token = ?');
     this.stmtClearTokens = this.db.prepare('DELETE FROM admin_tokens');
     this.stmtCleanExpiredTokens = this.db.prepare('DELETE FROM admin_tokens WHERE expires_at <= ?');
-  }
-
-  /**
-   * 平滑迁移旧版 data 目录下的 rooms_storage.json 与 admin_tokens.json
-   */
-  migrateLegacyJson() {
-    try {
-      if (fs.existsSync(LEGACY_ROOMS_FILE)) {
-        const rowCount = this.stmtCountRooms.get().count;
-        if (rowCount === 0) {
-          const raw = fs.readFileSync(LEGACY_ROOMS_FILE, 'utf-8');
-          const list = JSON.parse(raw);
-          if (Array.isArray(list) && list.length > 0) {
-            console.log(`[DatabaseService] Migrating ${list.length} rooms from legacy rooms_storage.json to SQLite...`);
-            this.savePersistentRooms(list);
-          }
-        }
-        // 迁移完成后删除旧 JSON 文件
-        try {
-          fs.unlinkSync(LEGACY_ROOMS_FILE);
-          console.log('[DatabaseService] Cleaned up legacy rooms_storage.json');
-        } catch (e) {
-          // ignore
-        }
-      }
-    } catch (e) {
-      console.warn('[DatabaseService] Legacy rooms migration warning:', e.message);
-    }
-
-    try {
-      if (fs.existsSync(LEGACY_TOKENS_FILE)) {
-        const raw = fs.readFileSync(LEGACY_TOKENS_FILE, 'utf-8');
-        const list = JSON.parse(raw);
-        if (Array.isArray(list) && list.length > 0) {
-          const now = Date.now();
-          console.log(`[DatabaseService] Migrating ${list.length} tokens from legacy admin_tokens.json to SQLite...`);
-          for (const item of list) {
-            if (item.token && item.expiresAt > now) {
-              this.stmtUpsertToken.run(item.token, item.createdAt || now, item.expiresAt);
-            }
-          }
-        }
-        // 迁移完成后删除旧 JSON 文件
-        try {
-          fs.unlinkSync(LEGACY_TOKENS_FILE);
-          console.log('[DatabaseService] Cleaned up legacy admin_tokens.json');
-        } catch (e) {
-          // ignore
-        }
-      }
-    } catch (e) {
-      console.warn('[DatabaseService] Legacy tokens migration warning:', e.message);
-    }
   }
 
   // ================= 房间存储相关方法 =================
