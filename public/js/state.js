@@ -20,6 +20,9 @@ export const state = {
   pendingSeekTime: 0,
   lastSeekTimestamp: 0,
   usingStreamProxy: false,
+  anchorSeconds: 0,
+  anchorTimestamp: 0,
+  roomVersion: 0,
   adminToken: localStorage.getItem('admin_token') || sessionStorage.getItem('admin_token') || null
 };
 

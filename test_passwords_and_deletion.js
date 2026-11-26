@@ -90,7 +90,8 @@ async function runTests() {
     assert.ok(createdRoomId, '应成功生成房间号');
     const createdRoom = roomManager.getRoom(createdRoomId);
     assert.strictEqual(createdRoom.hasPassword, true, 'hasPassword 标识应为 true');
-    assert.strictEqual(createdRoom.password, 'secret_pass_123', '房间密码应正确设置');
+    assert.strictEqual(createdRoom.password, undefined, '内存中绝不长期暴露明文密码');
+    assert.ok(createdRoom.passwordHash, '房间应记录安全 SHA-256 密码哈希凭据');
 
     // 验证向外公开的房间列表和状态中不泄露明文密码
     const publicList = roomManager.listRooms();

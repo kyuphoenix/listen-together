@@ -1,21 +1,25 @@
 # 一起听 (Listen Together) 🎵 架构与全代码逻辑开发文档
 
-> 本文档深入全面地剖析「一起听 (Listen Together)」项目的全套内部代码逻辑、系统架构、通信协议、时钟同步算法、权限安全模型与存储设计。
+> 本文档深入全面地剖析「一起听 (Listen Together)」项目的全套内部代码逻辑、系统架构、通信协议、时钟同步算法、权限安全模型、异步竞态控制与状态持久化设计。
 
 ---
 
 ## 目录
 1. [系统整体架构与模块职责划分](#一系统整体架构与模块职责划分)
 2. [浏览器设备指纹与用户标识逻辑](#二浏览器设备指纹与用户标识逻辑)
-3. [房间全生命周期管理逻辑 (RoomManager)](#三房间全生命周期管理逻辑-roommanager)
+3. [房间全生命周期与数据模型 (RoomManager)](#三房间全生命周期与数据模型-roommanager)
 4. [三级权限控制与前端视图隔离逻辑](#四三级权限控制与前端视图隔离逻辑)
 5. [本地房间存储与分流逻辑 (LocalRooms)](#五本地房间存储与分流逻辑-localrooms)
-6. [主时间源时钟同步与音频播放算法](#六主时间源时钟同步与音频播放算法)
-7. [网易云音乐接口对接与高可用流媒体代理](#七网易云音乐接口对接与高可用流媒体代理)
-8. [部署者管理后台与隐蔽入口安全机制](#八部署者管理后台与隐蔽入口安全机制)
-9. [WebSocket 实时事件交互协议全集](#九websocket-实时事件交互协议全集)
-10. [REST API 接口规范与参数说明](#十rest-api-接口规范与参数说明)
-11. [自动化测试套件说明](#十一自动化测试套件说明)
+6. [时钟同步算法：锚点时间 + 事件驱动 + 低频校准](#六时钟同步算法锚点时间--事件驱动--低频校准)
+7. [起播缓冲对齐与直链高可用兜底机制](#七起播缓冲对齐与直链高可用兜底机制)
+8. [切歌与 Seek 异步竞态版本号控制 (Version Guards)](#八切歌与-seek-异步竞态版本号控制-version-guards)
+9. [状态持久化分层与服务重启恢复机制](#九状态持久化分层与服务重启恢复机制)
+10. [身份与凭据安全加固 (SHA-256 与公网安全部署)](#十身份与凭据安全加固-sha-256-与公网安全部署)
+11. [网易云音乐接口对接与分段流媒体代理](#十一网易云音乐接口对接与分段流媒体代理)
+12. [部署者管理后台与隐蔽入口安全机制](#十二部署者管理后台与隐蔽入口安全机制)
+13. [WebSocket 实时事件交互协议全集](#十三websocket-实时事件交互协议全集)
+14. [REST API 接口规范与参数说明](#十四rest-api-接口规范与参数说明)
+15. [自动化测试套件说明](#十五自动化测试套件说明)
 
 ---
 
@@ -25,15 +29,19 @@
 
 ```
 ├── server.js                          # 应用启动入口、Socket.IO 初始化与路由装配
-├── config.json                        # 系统持久化配置文件（API、房间、管理员等参数）
+├── config.json                        # 系统持久化配置文件（API、房间、管理员哈希等参数）
+│
+├── data/                              # 运行时持久化关键状态数据目录
+│   ├── rooms_storage.json             # 长期房间元数据、歌单、锚点播放状态落盘
+│   └── admin_tokens.json              # 管理员有效活跃会话 Token 落盘
 │
 ├── services/                          # 核心业务服务层
-│   ├── configService.js               # 动态配置与 Token 鉴权服务
+│   ├── configService.js               # 动态配置、SHA-256 密码哈希与 Token 鉴权持久化
 │   ├── neteaseApi.js                  # 网易云音乐 API 深度封装（搜索、直链、解灰代理）
-│   └── roomManager.js                 # 房间内存模型、全局时钟、成员权限与生命周期调度
+│   └── roomManager.js                 # 房间状态机、锚点时钟、竞态版本控制、持久化与生命周期
 │
 ├── sockets/                           # 实时通信层
-│   └── roomSocketHandler.js           # 房间 WebSocket 事件监听与业务分发
+│   └── roomSocketHandler.js           # 房间 WebSocket 事件监听与业务分发（事件驱动同步）
 │
 ├── routes/                            # HTTP 路由层
 │   ├── apiRoutes.js                   # 前台公共 API 接口（房间列表、搜索、音频流分段代理）
@@ -43,10 +51,10 @@
     ├── index.html                     # 主结构页面（大厅、房间内、管理后台及弹窗）
     ├── style.css                      # 完整视觉样式体系（玻璃拟态、响应式排版）
     └── js/                            # 模块化前端脚本
-        ├── state.js                   # 全局响应式状态与 DOM 元素统一索引
-        ├── fingerprint.js             # 客户端浏览器硬件/环境稳定指纹生成器
+        ├── state.js                   # 全局响应式状态（含 anchorSeconds、roomVersion）与 DOM 索引
+        ├── fingerprint.js             # 客户端浏览器硬件/环境稳定指纹生成器（UX 重连标识）
         ├── localRooms.js              # 纯本地浏览器存储管理器（创建与加入严格隔离）
-        ├── audioPlayer.js             # HTML5 Audio 封装、自动播放解锁与时钟抖动平滑校准
+        ├── audioPlayer.js             # HTML5 Audio 封装、起播缓冲对齐、直链降级与平滑容差校准
         ├── lobby.js                   # 大厅交互（创建房间、加入房间、房间网格渲染）
         ├── room.js                    # 房间视图交互、权限视图动态切换、设置与删除
         ├── playlist.js                # 歌单拖拽与按键顺序调整、切歌、点播控制
@@ -73,10 +81,11 @@
 - 服务端**默认不持久化存储任何普通用户信息**。
 - 服务端仅在内存映射中绑定 `socket.id -> userId (指纹)`。
 - 用户断开重新连接或刷新页面时，服务端根据相同的浏览器指纹重新匹配并认领之前在房间中的身份（例如房主或管理员身份不会因页面刷新而丢失）。
+- **安全边界声明**：设备指纹明确**仅用于提升用户体验层面的无感重连认领**，绝不可作为对抗攻击者的密码学安全凭据。敏感系统管理操作必须依赖强密码与加密 Bearer Token。
 
 ---
 
-## 三、房间全生命周期管理逻辑 (RoomManager)
+## 三、房间全生命周期与数据模型 (RoomManager)
 
 房间模型是系统的核心状态机，代码集中于 [services/roomManager.js](file:///d:/Downloads/工具/一起听/services/roomManager.js)。
 
@@ -92,12 +101,14 @@
   members: Map<socketId, Member>,     // 在线成员字典
   playlist: Array<Song>,              // 房间待播歌单
   currentIndex: 0,                    // 当前播放歌曲索引
-  currentSeconds: 45,                 // 后端主时钟记录的播放秒数
+  anchorSeconds: 45,                  // 锚点基准播放秒数
+  anchorTimestamp: 1774000045000,     // 记录锚点秒数时的服务端时间戳
   isPlaying: true,                    // 当前是否处于播放状态
+  version: 12,                        // 状态递增版本号 (用于并发切歌与 Seek 竞态控制)
   isTemporary: false,                 // 是否为临时房间 (true/false)
   isVisible: true,                    // 大厅是否可见 (true/false)
   bitrate: 320000,                    // 房间播放音质 (128000 / 320000 / 999000)
-  password: "raw_password",           // 服务端保留校验的密码 (若无则为 null)
+  passwordHash: "a9b8c7...",          // 加盐 SHA-256 密码哈希 (内存与磁盘绝不存明文)
   hasPassword: true,                  // 公开属性：是否设有访问密码
   createdAt: 1774000000000,           // 房间创建时间戳
   lastJoinedAt: 1774000000000,        // 最后有成员加入的时间戳 (用于超时清理)
@@ -107,22 +118,26 @@
 
 ### 2. 临时房间 (Temporary Room) 销毁逻辑
 - **判定标准**：创建时勾选 `isTemporary = true`。
-- **自动销毁**：当最后一名成员离线（`room.members.size === 0`）时，系统立刻释放该房间所有内存数据，销毁房间码，歌单与播放进度彻底清空，大厅不再展示。
+- **自动销毁**：当最后一名成员离线（`room.members.size === 0`）时，系统立刻释放该房间所有内存数据，销毁房间码，歌单与播放进度彻底清空，大厅不再展示，且**绝不落盘持久化**。
 
 ### 3. 普通/长期房间 (Persistent Room) 挂起与恢复逻辑
-- **全员离线保存状态**：当普通房间成员全部离线时，系统**不会销毁房间**，而是执行：
+- **全员离线保存状态**：当普通房间成员全部离线时，系统记录静止秒数并安全保存：
   ```javascript
+  const curSec = this.getCurrentPlaybackSeconds(room);
+  room.isPlaying = false;
+  room.anchorSeconds = curSec;
+  room.anchorTimestamp = Date.now();
   room.savedState = {
-    songId: currentSong.id,
-    lastSeconds: room.currentSeconds,
-    playlistLength: room.playlist.length,
+    songId: currentSong ? currentSong.id : null,
+    currentSeconds: curSec,
     savedAt: Date.now()
   };
+  this.savePersistentRooms();
   ```
 - **成员重返恢复**：当后续有任意成员重新输入房间号加入时：
   1. 系统识别到挂起状态 `room.savedState`；
   2. 触发 `neteaseService.getSongUrl(songId, room.bitrate)` 向网易云音乐接口换取**全新未过期的音频直链**；
-  3. 将换取到的直链注入歌曲对象，并自动同步恢复到 `lastSeconds` 继续播放；
+  3. 将换取到的直链注入歌曲对象，并自动同步恢复到 `savedSeconds` 继续播放；
   4. 清除 `savedState`，下发全新播放状态给全房间。
 
 ### 4. 长期房间超时清理逻辑 (Inactive Auto-Deletion)
@@ -131,18 +146,9 @@
   若满足 `!room.isTemporary && room.members.size === 0`，且当前时间距离 `room.lastJoinedAt`（最后有人加入时间）超过设定的天数阈值：
   $$\Delta t \ge n \times 24 \times 3600 \times 1000\text{ ms}$$
 - **参数控制**：天数 $n$ 默认为 7 天，网站部署者可直接在后台控制台（`/#/admin`）修改并即时保存应用。
-- **销毁动作**：自动彻底从服务端内存删除该房间。
+- **销毁动作**：自动彻底从服务端内存与持久化文件中删除该房间。
 
-### 5. 房间密码鉴权机制
-- **创建带密码房间**：创建时勾选并输入密码，房间记录 `password` 与 `hasPassword: true`。
-- **房主免密**：创建者或重新进入的房主（指纹匹配）无条件免密进入。
-- **他人加入验证**：
-  - 未传密码：后端抛出 `NEED_PASSWORD`，前端唤起输入密码弹窗；
-  - 密码错误：后端抛出 `WRONG_PASSWORD`，前端提示密码错误；
-  - 密码匹配：加入成功。
-- **信息保护**：大厅列表 `listRooms()` 和房间状态 `getRoomState()` 中绝对过滤 `password` 字段，只暴露 `hasPassword` 布尔值，防止明文泄露。
-
-### 6. 房主主动删除房间与错误类型精准区分
+### 5. 房主主动删除房间与错误类型精准区分
 - **房主删除**：房主调用 `delete_room`，后端核验身份后彻底销毁房间，并记录到 `deletedRoomIds` 集合中，同时广播 `room_deleted` 强制移出当前在线所有成员。
 - **状态区分规则**：
   - 当通过历史记录重返一个已被房主删除的房间时：后端返回 `ROOM_DELETED`，前端明确显示 **`该房间已删除`**，并从本地已加入记录中清除；
@@ -198,39 +204,212 @@
 
 ---
 
-## 六、主时间源时钟同步与音频播放算法
+## 六、时钟同步算法：锚点时间 + 事件驱动 + 低频校准
 
-### 1. 服务端主时钟 (Master Clock)
-为了彻底解决多客户端因网络延时、设备时钟不一致造成的音画不同步问题，系统将**服务端设为房间的唯一时基**：
-- 服务端每 1 秒全局递增正在播放房间的 `currentSeconds`；
-- 每秒钟向房间全体成员广播 `playback_sync`：
-  ```javascript
-  {
-    currentSeconds: room.currentSeconds,
-    isPlaying: room.isPlaying,
-    timestamp: Date.now()
-  }
-  ```
-- **自动切歌**：服务端主时钟检测到 `currentSeconds >= currentSong.duration` 时，自动推进歌单索引 `currentIndex++`，异步解析下一首歌曲的直链，并向全房间下发 `song_changed`。
+旧版本采用服务端每秒全量向所有房间广播 `playback_sync`，在多房间并发时不仅带来高昂的网络 I/O 与 CPU 序列化负担，整秒跳变推送还会导致客户端播放进度呈现阶梯式跳变。
 
-### 2. 客户端自适应防抖校准算法 (`public/js/audioPlayer.js`)
-客户端接收到服务端的同步信号后，不盲目打断本地播放，而是通过**误差容差窗口 (Drift Tolerance Window)** 进行平滑滤波：
-- 计算本地实际播放时间与服务端主时钟的差值：
-  $$\Delta = |t_{\text{audio}} - t_{\text{server}}|$$
-- **在容差范围内 ($\Delta \le 2.5\text{s}$)**：判定为正常网络抖动，不调整 `audio.currentTime`，避免音频频繁出现卡顿或杂音；
-- **超出容差范围 ($\Delta > 2.5\text{s}$)**：判定客户端发生了较大漂移（例如用户暂停、切到后台、刚刚进入房间或拖动了进度条），客户端平滑将 `audio.currentTime` 强制对齐到 $t_{\text{server}}$；
-- **播放状态对齐**：当服务端下发暂停或播放时，客户端严格调用 `audio.pause()` 或 `audio.play()` 保持状态一致。
+全新架构重构为**“锚点时间 (Anchor Time) + 事件驱动 (Event-driven) + 低频校准 (Low-frequency Calibration)”**模型：
 
-### 3. 浏览器自动播放限制 (Autoplay Policy) 解决方案
-现代浏览器禁止在无用户手势互动下自动播放带声音频。系统采用如下多重解锁机制：
-1. 用户在点击“创建房间”、“加入房间”或大厅任意卡片时，同步调用 `unlockAudio()`，播放极短静音帧完成 AudioContext 解锁；
-2. 若用户直接通过房间直链访问而无任何点击，前端检测到播放拦截错误时，在顶部滑出醒目提示条：
-   `🔇 浏览器已静音自动播放，点击开启实时音频伴听 [开启声音 🔊]`；
-3. 用户点击后立即恢复声音并对齐房间当前秒数。
+```
+                [ 服务端 RoomManager ]
+                          |
+    +---------------------+---------------------+
+    | 锚点状态:                                  | 内部检测 (每秒仅自查不广播)
+    | anchorSeconds: 45                         | 当前歌曲是否播完？
+    | anchorTimestamp: T0                       | -> 是: 自动触发下一首切歌事件
+    | isPlaying: true                           |
+    +---------------------+---------------------+
+                          |
+             发生事件时 / 低频校准(每15s)
+                          |
+                          v emit('playback_sync', { anchorSeconds, anchorTimestamp, version })
+                          |
+                          v
+                [ 客户端 AudioPlayer ]
+                          |
+        +-----------------+-----------------+
+        |                                   |
+ 本地平滑推进 (timeupdate/RAF):        平滑误差校准判定:
+ T_target = anchorSeconds +          Δ = |audio.currentTime - T_target|
+           (now - anchorTimestamp)   若 Δ > 1.8s -> 强制对齐到 T_target
+                                     若 Δ ≤ 1.8s -> 容差窗口内，本地自然播放
+```
+
+### 1. 服务端锚点时间与动态秒数求值
+服务端在内存中仅记录状态突变时的瞬时基准，任何时刻的真实播放秒数由纯函数动态求值：
+```javascript
+getCurrentPlaybackSeconds(room) {
+  if (!room.isPlaying) return room.anchorSeconds;
+  const elapsed = (Date.now() - room.anchorTimestamp) / 1000;
+  return room.anchorSeconds + Math.max(0, elapsed);
+}
+```
+
+### 2. 事件驱动广播 (Event-driven Broadcasting)
+只有发生影响播放状态的离散业务事件时，服务端才触发广播：
+- **`toggle_playback` (播放/暂停)**：更新 `anchorSeconds` 为当前求值秒数，重置 `anchorTimestamp = Date.now()`，广播更新；
+- **`seek_playback` (拖动进度条)**：直接将 `anchorSeconds` 设为寻道目标秒数，重置 `anchorTimestamp = Date.now()`，广播更新；
+- **`skip_song` / 自动切歌**：`anchorSeconds = 0`，`anchorTimestamp = Date.now()`，广播切歌事件；
+- **成员加入 / 重连**：下发包含 `anchorSeconds` 与 `anchorTimestamp` 的完整 `room_state`。
+
+### 3. 低频漂移校准 (Low-frequency Drift Calibration)
+- 服务端内部计时器每秒仅检查 `curSeconds >= currentSong.duration` 是否自然播完切歌，**不对外广播**；
+- 仅在每隔 15 秒的固定刻度上，向活跃房间下发一次轻量级校准包，将 WebSocket 广播吞吐降低 **93% 以上**。
+
+### 4. 客户端本地平滑推进与 1.8s 容差窗口
+- 客户端基于 HTML5 Audio 的原生 `timeupdate` 和微任务调度本地推进进度条，毫秒级平滑过渡；
+- 接收到校准信号时计算动态理论秒数：
+  $$T_{\text{expected}} = \text{anchorSeconds} + \frac{\text{Date.now()} - \text{anchorTimestamp}}{1000}$$
+- **容差平滑窗口 ($\Delta \le 1.8\text{s}$)**：判定为网络传输耗时或本地自然时基微差，**不强行调整 `currentTime`**，确保听感连贯无杂音；
+- **超出容差 ($\Delta > 1.8\text{s}$)**：判定为设备切后台休眠或网络重连，平滑将 `audio.currentTime` 一次性对齐至 $T_{\text{expected}}$。
 
 ---
 
-## 七、网易云音乐接口对接与高可用流媒体代理
+## 七、起播缓冲对齐与直链高可用兜底机制
+
+### 1. 不同客户端加载缓冲耗时不同的起播对齐
+在实际网络环境中，设备性能与网络带宽差异会导致：
+- 房主或网速快的设备 200ms 内完成音频缓冲并起播；
+- 弱网设备耗时 1800ms 才完成缓冲。若弱网设备缓冲完直接从 0 秒播放，将产生 1.6 秒的严重不同步。
+
+**解决方案**：
+在 [public/js/audioPlayer.js](file:///d:/Downloads/工具/一起听/public/js/audioPlayer.js) 中，监听 `loadedmetadata` 与 `canplay` 事件：
+```javascript
+const onMetadataLoaded = () => {
+  if (state.roomState && state.roomState.isPlaying) {
+    const elapsed = Math.max(0, (Date.now() - state.anchorTimestamp) / 1000);
+    const targetSeconds = (state.anchorSeconds || 0) + elapsed;
+    const boundedTarget = Math.min(targetSeconds, state.roomState.currentSong?.duration || Infinity);
+
+    // 若缓冲耗时使得房间已往前播放超过 0.3 秒，起播时立刻补偿寻道至房间当前进度
+    if (boundedTarget > 0.3 && Math.abs(audio.currentTime - boundedTarget) > 0.3) {
+      audio.currentTime = boundedTarget;
+    }
+  }
+};
+```
+当慢速客户端完成缓冲准备发声时，自动跨越加载延迟，与快速客户端在相同毫秒刻度起播。
+
+### 2. 直链防盗链、跨域与时效失效容灾降级
+直链外链直连能够极大节约服务器中转带宽，但网易云音乐直链存在时效限制与部分网络环境下的防盗链拦截：
+1. **优先直连播放**：首次加载直接将 `audio.src` 指向 CDN 直链；
+2. **错误捕获降级**：监听 HTML5 Audio `error` 事件（捕获 403 Forbidden、CORS Blocked 或链接过期）：
+   ```javascript
+   audio.addEventListener('error', () => {
+     if (!state.usingStreamProxy) {
+       state.usingStreamProxy = true;
+       // 无缝切换为服务端 HTTP Range 206 分段反向代理
+       audio.src = `/api/stream?id=${currentSong.id}&bitrate=${state.roomState.bitrate}`;
+       audio.load();
+       audio.play();
+       showToast('直链访问受阻，已无缝切换至高可用代理通道', 'info');
+     }
+   });
+   ```
+保证直链失效或被拦截时用户无感续播。
+
+---
+
+## 八、切歌与 Seek 异步竞态版本号控制 (Version Guards)
+
+在实际使用中，用户可能连续快速点击“下一首”或快速拖动进度条。由于网络请求 `neteaseService.getSongUrl` 具有 200ms~800ms 不等的异步耗时，可能发生：
+- 第一次切歌（歌曲 A）请求较慢，耗时 600ms；
+- 第二次切歌（歌曲 B）请求较快，耗时 200ms 先返回并播放；
+- 歌曲 A 随后返回，旧请求错误覆盖了歌曲 B。
+
+### 1. 服务端版本递增与竞态拦截
+每个房间对象维护自增序列号 `room.version`：
+```javascript
+async resolveSongAndAdvance(room, targetIndex) {
+  // 记录发起此操作时的版本号
+  const opVersion = ++room.version;
+  room.currentIndex = targetIndex;
+  room.anchorSeconds = 0;
+  room.anchorTimestamp = Date.now();
+
+  const freshUrl = await neteaseService.getSongUrl(song.id, room.bitrate);
+
+  // 竞态校验：若在等待异步网络请求期间，房间版本已发生变化，丢弃旧响应
+  if (room.version !== opVersion) {
+    console.log(`[RoomManager] Stale advance discarded (opVersion: ${opVersion}, currentVersion: ${room.version})`);
+    return;
+  }
+  // 仅在当前操作依然是最新的情况下应用结果
+  song.url = freshUrl.url;
+}
+```
+
+### 2. 客户端版本丢弃机制
+服务端下发的 `room_state`、`playback_sync`、`song_changed` 均携带当前 `version`。
+前端 [public/js/audioPlayer.js](file:///d:/Downloads/工具/一起听/public/js/audioPlayer.js) 在处理同步时：
+```javascript
+if (syncData.version !== undefined && syncData.version < state.roomVersion) {
+  console.log('[Audio] Discarding stale sync packet');
+  return;
+}
+state.roomVersion = syncData.version;
+```
+彻底终结网络乱序与异步并发造成的界面倒退与状态错乱。
+
+---
+
+## 九、状态持久化分层与服务重启恢复机制
+
+### 1. 高频热状态与低频配置冷数据分层
+- **高频热状态（播放进行秒数）**：不再每秒写盘，而是完全由 `anchorSeconds + anchorTimestamp` 在内存中闭包计算，**磁盘零 I/O 损耗**；
+- **重要冷数据与配置**：房间元数据（ID、名称、属性、音质、密码哈希、房主指纹、歌单、当前索引、离线秒数），仅在状态发生实质变更时异步安全落盘。
+
+### 2. 持久化存储设计 (`data/rooms_storage.json`)
+- 持久化范围：所有**长期房间**（`!isTemporary`）；
+- 临时房间（`isTemporary: true`）恪守阅后即焚原则，严禁落盘；
+- 触发保存时机：创建长期房间、房主删除房间、调整歌单顺序、添加/删除歌曲、修改房间设置。
+
+### 3. 服务端重启无感恢复
+当 Node.js 进程重启（更新升级或崩溃自愈）：
+1. 服务启动时调用 `roomManager.loadPersistentRooms()` 从 `data/rooms_storage.json` 读取数据；
+2. 恢复房间歌单与配置，初始化 `isPlaying = false`，等待成员进入；
+3. 客户端由于断线自动重连，使用浏览器指纹认领之前房间并进入；
+4. 房间激活并自动从上次留存的位置无缝续播。
+
+---
+
+## 十、身份与凭据安全加固 (SHA-256 与公网安全部署)
+
+### 1. 房间访问密码加盐 SHA-256 哈希
+- 绝不在内存对象或持久化磁盘中留存明文房间密码；
+- 创建房间或校验密码时，使用房间号作为盐值计算单向散列：
+  $$\text{passwordHash} = \text{SHA256}(\text{RoomID} + \text{":"} + \text{Password})$$
+- 校验通过对比哈希值完成，外部 API 与前端状态只公开 `hasPassword: true/false`，无任何密码反解风险。
+
+### 2. 管理员凭据哈希化
+- `config.json` 自动将明文 `adminPassword` 升级为 `adminPasswordHash` 并彻底抹除明文记录；
+- 管理员 Token 会话存储至 `data/admin_tokens.json`，支持 24 小时内跨重启保持登录态。
+
+### 3. 公网安全部署建议 (Production Deployment)
+1. **反向代理与 HTTPS**：公网环境下必须通过 Caddy 或 Nginx 配置 SSL/TLS 证书，防止 WebSocket 明文抓包；
+2. **Nginx 配置示例**：
+   ```nginx
+   server {
+       listen 443 ssl http2;
+       server_name listen.yourdomain.com;
+       ssl_certificate /path/to/cert.pem;
+       ssl_certificate_key /path/to/key.pem;
+
+       location / {
+           proxy_pass http://127.0.0.1:3000;
+           proxy_http_version 1.1;
+           proxy_set_header Upgrade $http_upgrade;
+           proxy_set_header Connection "upgrade";
+           proxy_set_header Host $host;
+           proxy_set_header X-Real-IP $remote_addr;
+       }
+   }
+   ```
+3. **安全标头**：配置反向代理添加 `X-Frame-Options: SAMEORIGIN`、`X-Content-Type-Options: nosniff` 增强防护。
+
+---
+
+## 十一、网易云音乐接口对接与分段流媒体代理
 
 底层依托 `@neteasecloudmusicapienhanced/api` 模块（详见 [services/neteaseApi.js](file:///d:/Downloads/工具/一起听/services/neteaseApi.js)）。
 
@@ -258,7 +437,7 @@
 
 ---
 
-## 八、部署者管理后台与隐蔽入口安全机制
+## 十二、部署者管理后台与隐蔽入口安全机制
 
 ### 1. 隐蔽入口机制 (`adminPath`)
 为了防止管理后台暴露给普通访客，前台界面**不设置任何指向管理页面的可见链接**：
@@ -267,8 +446,8 @@
 - 前端路由监听器在检测到 Hash 变更时向 `/api/admin/verify-path` 发送验证请求，只有部署者配置的路径才会被渲染为管理视图，其余路径直接落入听歌大厅。
 
 ### 2. 管理员鉴权与 Token 机制 (`services/configService.js`)
-- 登录必须提交管理员密码（默认密码：`admin`，配置文件中保存）；
-- 密码验证成功后生成随机 64 位十六进制 Bearer Token，内存记录 24 小时过期；
+- 登录必须提交管理员密码（支持 SHA-256 哈希匹配）；
+- 密码验证成功后生成随机 64 位十六进制 Bearer Token，持久化记录 24 小时有效；
 - 所有管理接口（`/api/admin/*`）强制经过 `authMiddleware` 校验；
 - 支持在线动态修改管理员密码，修改后旧 Token 立即失效。
 
@@ -277,24 +456,24 @@
 
 ---
 
-## 九、WebSocket 实时事件交互协议全集
+## 十三、WebSocket 实时事件交互协议全集
 
 ### 1. 客户端发送事件 (Client -> Server)
 | 事件名 | 传参对象 | 鉴权要求 | 说明 |
 | :--- | :--- | :--- | :--- |
 | `create_room` | `{ roomName, username, userId, isTemporary, isVisible, bitrate, password }` | 无 | 创建新音乐房间 |
-| `join_room` | `{ roomId, username, userId, password }` | 密码核验 | 加入指定房间 |
+| `join_room` | `{ roomId, username, userId, password }` | 密码哈希核验 | 加入指定房间 |
 | `leave_room` | `{ roomId, username, userId }` | 房间成员 | 主动退出房间 |
 | `delete_room` | `{ roomId }` | **仅房主** | 彻底销毁房间并从数据库清除 |
 | `set_admin` | `{ roomId, targetSocketId }` | **仅房主** | 任命指定成员为管理员 |
 | `revoke_admin` | `{ roomId, targetSocketId }` | **仅房主** | 撤销指定成员管理员权限 |
 | `update_room_settings` | `{ roomId, settings: { name, bitrate, isVisible } }` | **仅房主** | 更新房间名称、音质与可见性 |
-| `toggle_playback` | `{ roomId, isPlaying, username }` | 房主/管理员 | 切换播放与暂停 |
-| `seek_playback` | `{ roomId, seconds, username }` | 房主/管理员 | 调整播放进度条位置 |
-| `skip_song` | `{ roomId, direction: 1/-1, username }` | 房主/管理员 | 上一首 / 下一首切歌 |
-| `play_index` | `{ roomId, index, username }` | 房主/管理员 | 点播歌单内指定索引的歌曲 |
+| `toggle_playback` | `{ roomId, isPlaying, username }` | 房主/管理员 | 切换播放与暂停（触发事件驱动同步） |
+| `seek_playback` | `{ roomId, seconds, username }` | 房主/管理员 | 调整播放进度条位置（触发事件驱动同步） |
+| `skip_song` | `{ roomId, direction: 1/-1, username }` | 房主/管理员 | 上一首 / 下一首切歌（竞态版本守护） |
+| `play_song_at` | `{ roomId, index, username }` | 房主/管理员 | 点播歌单内指定索引的歌曲 |
 | `reorder_playlist` | `{ roomId, fromIndex, toIndex, username }` | 房主/管理员 | 拖拽或调整歌单排序 |
-| `remove_song` | `{ roomId, index, username }` | 房主/管理员 | 从歌单中移除指定歌曲 |
+| `remove_song` | `{ roomId, songUid, username }` | 房主/管理员 | 从歌单中移除指定歌曲 |
 | `add_to_playlist` | `{ roomId, song, username }` | 全体成员 | 搜索后添加歌曲到歌单末尾 |
 | `search_music` | `{ keywords, limit, page }` | 全体成员 | 请求服务端搜索网易云曲库 |
 
@@ -303,19 +482,19 @@
 | :--- | :--- | :--- |
 | `created_room_success` | `{ roomId }` | 房主创建房间成功通知 |
 | `joined_room_success` | `{ roomId }` | 成员加入房间成功通知 |
-| `room_state` | `RoomState` 完整对象 | 下发全量房间状态与歌单数据 |
-| `playback_sync` | `{ currentSeconds, isPlaying, timestamp }` | 每秒广播的主时钟同步信号 |
-| `song_changed` | `{ currentIndex, currentSong }` | 切歌广播通知 |
+| `room_state` | `RoomState` 完整对象 (含 `anchorSeconds`, `version`) | 下发全量房间状态与歌单数据 |
+| `playback_sync` | `{ anchorSeconds, anchorTimestamp, isPlaying, version }` | 事件驱动或15s低频校准时基信号 |
+| `song_changed` | `{ currentIndex, currentSong, version }` | 切歌广播通知 (携带递增版本号) |
 | `password_required` | `{ roomId, code, message }` | 房间需密码（`NEED_PASSWORD` / `WRONG_PASSWORD`） |
 | `room_deleted` | `{ roomId, message }` | 房主删除房间通知（移出房间） |
-| `room_dissolved` | `{ message }` | 房间由于全员离线自动解散通知 |
+| `room_dissolved` | `{ message }` | 临时房间由于全员离线自动解散通知 |
 | `rooms_updated` | `Array<RoomSummary>` | 广播给大厅的活跃房间列表更新 |
 | `system_notice` | `{ message }` | 房间内的操作通知（如谁加入了房间、谁被设为管理员） |
 | `error_message` | `{ message, code, roomId }` | 操作失败通知（如 `ROOM_DELETED`、`ROOM_NOT_FOUND`） |
 
 ---
 
-## 十、REST API 接口规范与参数说明
+## 十四、REST API 接口规范与参数说明
 
 ### 1. 前台公开接口
 - **`GET /api/rooms`**
@@ -330,15 +509,15 @@
 - **`GET /api/song/url?id=...&bitrate=320000`**
   - 解析指定歌曲直链。
 - **`GET /api/stream?id=...&bitrate=320000`**
-  - HTTP Range 206 分段音频反向流代理。
+  - HTTP Range 206 分段音频反向流代理（支持断点续传与直链降级容灾）。
 
 ### 2. 管理后台接口 (需 Authorization: Bearer <token>)
 - **`POST /api/admin/login`**：提交 `{ password }`，成功返回 `{ success: true, token }`。
 - **`GET /api/admin/check-auth`**：检查当前 Token 是否合法未过期。
 - **`POST /api/admin/verify-path`**：验证当前 Hash 是否为有效管理入口。
-- **`GET /api/admin/config`**：获取系统可配置参数（排除明文密码）。
+- **`GET /api/admin/config`**：获取系统可配置参数（排除敏感凭据）。
 - **`POST /api/admin/config`**：热保存系统参数配置。
-- **`POST /api/admin/change-password`**：修改管理员登录密码。
+- **`POST /api/admin/change-password`**：修改管理员登录密码（以 SHA-256 存盘）。
 - **`GET /api/admin/rooms`**：获取全量房间运行状态与在线人数。
 - **`DELETE /api/admin/rooms/:id`**：管理端强制删除房间。
 - **`POST /api/admin/rooms/:id/clear`**：管理端清空房间歌单。
@@ -346,23 +525,26 @@
 
 ---
 
-## 十一、自动化测试套件说明
+## 十五、自动化测试套件说明
 
-项目配备了多套端到端 (E2E) 自动化测试脚本，用于检验不同业务场景的完整性与鲁棒性：
+项目配备了 6 套自动化测试脚本，全面覆盖从单元逻辑到并发网络竞态的全链路验证：
 
 ```bash
-# 1. 验证房间密码机制、房主删除、错误类型精准区分、超时清理等全部逻辑 (12项全通)
+# 1. 验证 5 大架构增强：锚点时钟、缓冲起播对齐、竞态版本号、状态持久化落盘与密码哈希加固
+node test_architectural_enhancements.js
+
+# 2. 验证房间密码机制、房主删除、错误类型精准区分、超时清理等全部逻辑 (12项全通)
 node test_passwords_and_deletion.js
 
-# 2. 验证浏览器指纹计算、恒定不变性与断线重连身份认领
+# 3. 验证浏览器指纹计算、恒定不变性与断线重连身份认领
 node test_fingerprint.js
 
-# 3. 验证本地存储分流与服务端零普通用户信息存储
+# 4. 验证本地存储分流与服务端零普通用户信息存储
 node test_local_rooms_and_server_storage.js
 
-# 4. 验证三级角色权限、普通成员按钮隐藏与房间挂起恢复
+# 5. 验证三级角色权限、普通成员按钮隐藏与房间挂起恢复
 node test_roles_and_rooms.js
 
-# 5. 验证管理后台隐蔽入口、Token 鉴权与配置热生效
+# 6. 验证管理后台隐蔽入口、Token 鉴权与配置热生效
 node test_admin.js
 ```

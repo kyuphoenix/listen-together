@@ -21,6 +21,20 @@ export function joinRoom(roomId, password) {
  * 核心渲染：同步房间状态并应用权限视图规则
  */
 export function renderRoomState(room) {
+  if (!room) return;
+
+  // 异步竞态防御：版本比本地新才更新
+  if (room.version !== undefined) {
+    if (state.roomVersion !== undefined && room.version < state.roomVersion) {
+      console.log(`[Room] Stale room_state ignored (packet version ${room.version} < local ${state.roomVersion})`);
+      return;
+    }
+    state.roomVersion = room.version;
+  }
+
+  state.anchorSeconds = room.anchorSeconds !== undefined ? room.anchorSeconds : (room.currentSeconds || 0);
+  state.anchorTimestamp = room.anchorTimestamp || room.timestamp || Date.now();
+
   // 解析并确定本地用户在当前房间的角色
   const currentMember = room.members?.find(m => m.socketId === state.socket.id || m.userId === state.userId);
   if (currentMember) {
@@ -110,7 +124,10 @@ export function renderRoomState(room) {
       console.log(`[Audio] Switching song to: ${currentSong.name}`);
       audio.dataset.uid = currentSong.uid;
       state.usingStreamProxy = false;
-      state.pendingSeekTime = room.currentSeconds || 0;
+      const elapsed = Math.max(0, (Date.now() - (state.anchorTimestamp || Date.now())) / 1000);
+      state.pendingSeekTime = room.isPlaying
+        ? Math.min((state.anchorSeconds || 0) + elapsed, currentSong.duration || Infinity)
+        : (state.anchorSeconds || 0);
       state.lastSeekTimestamp = Date.now();
 
       audio.src = currentSong.url || currentSong.streamUrl || `/api/stream?id=${currentSong.id}`;

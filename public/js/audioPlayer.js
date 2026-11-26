@@ -1,5 +1,10 @@
 /**
  * 音频播放与同步控制模块
+ * 核心设计：
+ * 1. 锚点时间驱动客户端本地平滑推进，避免整秒跳跃与高频推送开销
+ * 2. 缓冲就绪即起播自动对齐，解决不同客户端网络与缓冲差异导致的起播脱节
+ * 3. 异步竞态版本号过滤 (Version Check)，防止乱序覆盖
+ * 4. 直链防盗链/跨域/失效自动无缝回退至 Partial Content 分段代理通道
  */
 
 import { state, elements } from './state.js';
@@ -9,48 +14,59 @@ export function setupAudioPlayer() {
   const audio = elements.audioPlayer;
   audio.volume = parseFloat(elements.volumeSlider.value);
 
-  // 播放进度更新
+  // 1. 本地平滑推进进度（依赖原生 timeupdate，无需依赖每秒 WebSocket 全量推送）
   audio.addEventListener('timeupdate', () => {
     if (!state.isSeekingLocally && state.roomState && state.roomState.currentSong) {
       updateProgressBar(audio.currentTime, state.roomState.currentSong.duration);
     }
   });
 
-  // 音频元数据加载完成后应用预设同步时间
+  // 2. 音频加载缓冲就绪：自动按房间锚点时间对齐起播位置（解决客户端加载耗时差异）
   const onMetadataLoaded = () => {
-    if (state.pendingSeekTime > 0) {
-      console.log(`[Audio] Loaded metadata, applying pending seek to ${state.pendingSeekTime}s`);
+    if (state.roomState && state.roomState.isPlaying) {
+      const elapsed = Math.max(0, (Date.now() - (state.anchorTimestamp || Date.now())) / 1000);
+      const targetSeconds = (state.anchorSeconds || 0) + elapsed;
+      const songDuration = state.roomState.currentSong?.duration || audio.duration || Infinity;
+      const boundedTarget = Math.min(targetSeconds, songDuration);
+
+      if (boundedTarget > 0.3 && Math.abs(audio.currentTime - boundedTarget) > 0.3) {
+        console.log(`[Audio] Buffer ready, aligning to room anchor playhead: ${boundedTarget.toFixed(2)}s`);
+        try {
+          audio.currentTime = boundedTarget;
+        } catch (e) {
+          console.warn('[Audio] Failed to set currentTime on buffer ready:', e);
+        }
+      }
+    } else if (state.pendingSeekTime > 0) {
       try {
         audio.currentTime = state.pendingSeekTime;
-      } catch (e) {
-        console.warn('Set currentTime on loadedmetadata error:', e);
-      }
+      } catch (e) {}
       state.pendingSeekTime = 0;
     }
   };
   audio.addEventListener('loadedmetadata', onMetadataLoaded);
   audio.addEventListener('canplay', onMetadataLoaded);
 
-  // 直链防盗链/跨域降级容灾：自动回退至后端 Partial Content 代理流
+  // 3. 直链防盗链/跨域/时效失效容灾降级：自动回退至后端 Partial Content 代理流
   audio.addEventListener('error', (e) => {
     console.warn('[Audio] Playback error encountered on src:', audio.src, audio.error);
     const currentSong = state.roomState?.currentSong;
     if (currentSong && !state.usingStreamProxy) {
-      console.log('[Audio] Switching to backend proxy stream for song:', currentSong.name);
+      console.log('[Audio] Direct stream failed or blocked, falling back to backend stream proxy for:', currentSong.name);
       state.usingStreamProxy = true;
-      const proxyUrl = currentSong.streamUrl || `/api/stream?id=${currentSong.id}`;
+      const proxyUrl = currentSong.streamUrl || `/api/stream?id=${currentSong.id}&bitrate=${state.roomState?.bitrate || 320000}`;
       audio.src = proxyUrl;
       audio.load();
       if (state.roomState.isPlaying) {
         audio.play().catch(() => elements.autoplayBanner.classList.remove('hidden'));
       }
-      showToast('直链访问受阻，已无缝切换至高可用代理通道', 'info');
+      showToast('直链加载异常，已自动无缝切换至高可用代理通道', 'info');
     } else if (currentSong && state.usingStreamProxy) {
-      showToast(`《${currentSong.name}》因版权或资源原因无法播放，建议切歌`, 'error');
+      showToast(`《${currentSong.name}》直链与代理通道均不可用，建议切歌`, 'error');
     }
   });
 
-  // 进度条拖动与点击（鉴权：仅房主与管理员可拖拽进度条）
+  // 4. 进度条拖动与点击（鉴权：仅房主与管理员可拖拽进度条）
   elements.progressBarBg.addEventListener('click', (e) => {
     if (!state.roomState || !state.roomState.currentSong) return;
 
@@ -64,6 +80,8 @@ export function setupAudioPlayer() {
 
     state.isSeekingLocally = true;
     state.lastSeekTimestamp = Date.now();
+    state.anchorSeconds = targetSeconds;
+    state.anchorTimestamp = Date.now();
     elements.audioPlayer.currentTime = targetSeconds;
 
     state.socket.emit('seek_playback', {
@@ -125,11 +143,26 @@ export function updateVinylAnimation(isPlaying) {
   }
 }
 
-export function handlePlaybackSync({ songUid, songId, currentSeconds, duration, isPlaying }) {
+/**
+ * 接收低频校准与事件驱动的播放时钟同步信号
+ */
+export function handlePlaybackSync(syncData) {
   if (!state.roomState) return;
 
-  state.roomState.currentSeconds = currentSeconds;
+  const { songUid, songId, currentSeconds, anchorSeconds, anchorTimestamp, duration, isPlaying, version } = syncData;
+
+  // 异步竞态防御：版本号比当前本地已处理版本旧则丢弃
+  if (version !== undefined && state.roomVersion !== undefined && version < state.roomVersion) {
+    console.log(`[Audio] Stale playback_sync ignored: packet version ${version} < local ${state.roomVersion}`);
+    return;
+  }
+  if (version !== undefined) {
+    state.roomVersion = version;
+  }
+
   state.roomState.isPlaying = isPlaying;
+  state.anchorSeconds = anchorSeconds !== undefined ? anchorSeconds : (currentSeconds || 0);
+  state.anchorTimestamp = anchorTimestamp || syncData.timestamp || Date.now();
 
   const audio = elements.audioPlayer;
   const currentSong = state.roomState.currentSong;
@@ -137,20 +170,25 @@ export function handlePlaybackSync({ songUid, songId, currentSeconds, duration, 
   if (currentSong && currentSong.uid === songUid) {
     const isReady = audio.readyState >= 2;
     const isNotSeeking = !audio.seeking && !state.isSeekingLocally;
-    const seekCooldown = Date.now() - state.lastSeekTimestamp > 3000;
+    const seekCooldown = Date.now() - state.lastSeekTimestamp > 2500;
+
+    // 计算当前服务端理论锚点播放进度
+    const nowServerSec = isPlaying
+      ? state.anchorSeconds + Math.max(0, (Date.now() - state.anchorTimestamp) / 1000)
+      : state.anchorSeconds;
 
     if (isReady && isNotSeeking && seekCooldown) {
       const localTime = audio.currentTime;
-      const drift = Math.abs(localTime - currentSeconds);
+      const drift = Math.abs(localTime - nowServerSec);
 
-      // 允许 2.5 秒内的网络抖动与自然播放时钟误差，超出则平滑校准
-      if (drift > 2.5) {
-        console.log(`[Audio] Correcting drift: local=${localTime.toFixed(2)}s, server=${currentSeconds}s, drift=${drift.toFixed(2)}s`);
-        audio.currentTime = currentSeconds;
+      // 容差窗口设为 1.8 秒：在容差内本地音频自然平滑推进，超出才对齐
+      if (drift > 1.8) {
+        console.log(`[Audio] Correcting drift: local=${localTime.toFixed(2)}s, anchorTarget=${nowServerSec.toFixed(2)}s, drift=${drift.toFixed(2)}s`);
+        audio.currentTime = Math.min(nowServerSec, audio.duration || nowServerSec);
       }
     }
 
-    // 播放/暂停状态同步
+    // 播放/暂停状态对齐
     if (isPlaying && audio.paused && state.audioUnlocked) {
       audio.play().catch(err => {
         console.warn('[Audio] Autoplay blocked:', err);
@@ -164,7 +202,7 @@ export function handlePlaybackSync({ songUid, songId, currentSeconds, duration, 
     updateVinylAnimation(isPlaying);
 
     if (!state.isSeekingLocally) {
-      const displayTime = audio.currentTime > 0 ? audio.currentTime : currentSeconds;
+      const displayTime = audio.currentTime > 0 ? audio.currentTime : nowServerSec;
       updateProgressBar(displayTime, duration || currentSong.duration);
     }
   }

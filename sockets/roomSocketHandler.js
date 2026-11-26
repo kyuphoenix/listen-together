@@ -200,7 +200,6 @@ function setupRoomSocketHandlers(io, roomManager) {
     socket.on('play_song_at', ({ roomId, index, username }) => {
       try {
         const room = roomManager.playSongAt(roomId, index, socket.id);
-        io.to(`room:${room.id}`).emit('room_state', roomManager.getRoomState(room));
         io.to(`room:${room.id}`).emit('system_notice', {
           message: `${username || '管理'} 切到了《${room.playlist[index]?.name}》`
         });
@@ -213,7 +212,21 @@ function setupRoomSocketHandlers(io, roomManager) {
     socket.on('toggle_playback', ({ roomId, isPlaying, username }) => {
       try {
         const room = roomManager.togglePlayback(roomId, isPlaying, socket.id);
-        io.to(`room:${room.id}`).emit('room_state', roomManager.getRoomState(room));
+        const currentSong = room.playlist[room.currentIndex];
+        const state = roomManager.getRoomState(room);
+
+        io.to(`room:${room.id}`).emit('playback_sync', {
+          songUid: currentSong?.uid,
+          songId: currentSong?.id,
+          currentSeconds: room.anchorSeconds,
+          anchorSeconds: room.anchorSeconds,
+          anchorTimestamp: room.anchorTimestamp,
+          duration: currentSong?.duration,
+          isPlaying: room.isPlaying,
+          version: room.version,
+          timestamp: Date.now()
+        });
+        io.to(`room:${room.id}`).emit('room_state', state);
         io.to(`room:${room.id}`).emit('system_notice', {
           message: `${username || '管理'} ${room.isPlaying ? '恢复' : '暂停'}了播放`
         });
@@ -226,7 +239,6 @@ function setupRoomSocketHandlers(io, roomManager) {
     socket.on('skip_song', ({ roomId, direction, username }) => {
       try {
         const room = roomManager.skipSong(roomId, direction, socket.id);
-        io.to(`room:${room.id}`).emit('room_state', roomManager.getRoomState(room));
         io.to(`room:${room.id}`).emit('system_notice', {
           message: `${username || '管理'} 切歌了`
         });
@@ -239,13 +251,21 @@ function setupRoomSocketHandlers(io, roomManager) {
     socket.on('seek_playback', ({ roomId, seconds, username }) => {
       try {
         const room = roomManager.seekPlayback(roomId, seconds, socket.id);
+        const currentSong = room.playlist[room.currentIndex];
+        const state = roomManager.getRoomState(room);
+
         io.to(`room:${room.id}`).emit('playback_sync', {
-          songUid: room.playlist[room.currentIndex]?.uid,
-          currentSeconds: room.currentSeconds,
+          songUid: currentSong?.uid,
+          songId: currentSong?.id,
+          currentSeconds: room.anchorSeconds,
+          anchorSeconds: room.anchorSeconds,
+          anchorTimestamp: room.anchorTimestamp,
+          duration: currentSong?.duration,
           isPlaying: room.isPlaying,
+          version: room.version,
           timestamp: Date.now()
         });
-        io.to(`room:${room.id}`).emit('room_state', roomManager.getRoomState(room));
+        io.to(`room:${room.id}`).emit('room_state', state);
       } catch (err) {
         socket.emit('error_message', { message: err.message });
       }
