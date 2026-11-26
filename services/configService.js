@@ -1,9 +1,9 @@
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
+const db = require('./db');
 
 const CONFIG_FILE = path.join(__dirname, '..', 'config.json');
-const TOKENS_FILE = path.join(__dirname, '..', 'data', 'admin_tokens.json');
 
 const DEFAULT_CONFIG = {
   adminPassword: process.env.ADMIN_PASSWORD || 'admin',
@@ -82,18 +82,7 @@ class ConfigService {
 
   loadTokens() {
     try {
-      if (fs.existsSync(TOKENS_FILE)) {
-        const raw = fs.readFileSync(TOKENS_FILE, 'utf-8');
-        const list = JSON.parse(raw);
-        const now = Date.now();
-        if (Array.isArray(list)) {
-          for (const item of list) {
-            if (item.token && item.expiresAt > now) {
-              this.tokens.set(item.token, { createdAt: item.createdAt, expiresAt: item.expiresAt });
-            }
-          }
-        }
-      }
+      this.tokens = db.loadTokens();
     } catch (e) {
       // ignore
     }
@@ -101,16 +90,7 @@ class ConfigService {
 
   saveTokens() {
     try {
-      const dataDir = path.dirname(TOKENS_FILE);
-      if (!fs.existsSync(dataDir)) fs.mkdirSync(dataDir, { recursive: true });
-      const list = [];
-      const now = Date.now();
-      for (const [token, data] of this.tokens.entries()) {
-        if (data.expiresAt > now) {
-          list.push({ token, ...data });
-        }
-      }
-      fs.writeFileSync(TOKENS_FILE, JSON.stringify(list, null, 2), 'utf-8');
+      db.syncTokens(this.tokens);
     } catch (e) {
       // ignore
     }

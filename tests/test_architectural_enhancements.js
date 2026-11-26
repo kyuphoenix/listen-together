@@ -20,8 +20,7 @@ const configService = require('../services/configService');
 const setupRoomSocketHandlers = require('../sockets/roomSocketHandler');
 const apiRoutes = require('../routes/apiRoutes');
 const adminRoutes = require('../routes/adminRoutes');
-
-const ROOMS_STORAGE_FILE = path.join(__dirname, '..', 'data', 'rooms_storage.json');
+const db = require('../services/db');
 
 async function runTests() {
   console.log('=== 开始执行 5 大架构增强与安全加固自动化验证 ===\n');
@@ -40,9 +39,7 @@ async function runTests() {
   // 清空测试态
   roomManager.rooms.clear();
   roomManager.deletedRoomIds.clear();
-  if (fs.existsSync(ROOMS_STORAGE_FILE)) {
-    fs.unlinkSync(ROOMS_STORAGE_FILE);
-  }
+  db.clearPersistentRooms();
 
   const PORT = 3567;
   await new Promise(resolve => server.listen(PORT, resolve));
@@ -123,38 +120,37 @@ async function runTests() {
     console.log(`✔ 测试 2 通过: 版本递增机制成功解决异步切歌与 Seek 的网络竞态覆盖问题\n`);
 
     // -------------------------------------------------------------
-    // 3. 验证关键状态落盘与重启恢复 (Persistence & Restart Recovery)
+    // 3. 验证关键状态落盘与重启恢复 (SQLite Persistence & Restart Recovery)
     // -------------------------------------------------------------
-    console.log('--- 3. 验证长期房间关键状态落盘与重启恢复 ---');
-    assert.ok(fs.existsSync(ROOMS_STORAGE_FILE), 'rooms_storage.json 文件应已被持久化落盘');
-    const storageRaw = fs.readFileSync(ROOMS_STORAGE_FILE, 'utf-8');
-    const savedRooms = JSON.parse(storageRaw);
+    console.log('--- 3. 验证长期房间关键状态落盘与重启恢复 (SQLite) ---');
+    assert.ok(fs.existsSync(db.dbPath), 'SQLite 数据库文件 listen.db 应已存在');
+    const savedRooms = db.getPersistentRooms();
 
     const savedRoomA = savedRooms.find(r => r.id === roomA.id);
-    assert.ok(savedRoomA, '长期房间 A 必须被落盘到磁盘中');
+    assert.ok(savedRoomA, '长期房间 A 必须被落盘到 SQLite 数据库中');
     assert.strictEqual(savedRoomA.playlist.length, 3, '持久化中应完整保存 3 首歌曲');
-    console.log(`  磁盘持久化检查: 成功找到房间 ${roomA.id}，已保存歌单与配置`);
+    console.log(`  SQLite 持久化检查: 成功在数据库中找到房间 ${roomA.id}，已保存歌单与配置`);
 
     // 创建一个临时房间，验证临时房间绝不写入持久化落盘
     const tempRoom = roomManager.createRoom('临时阅后即焚房', '房主T', { isTemporary: true });
     roomManager.savePersistentRooms();
-    const storageRaw2 = fs.readFileSync(ROOMS_STORAGE_FILE, 'utf-8');
-    assert.strictEqual(JSON.parse(storageRaw2).some(r => r.id === tempRoom.id), false, '临时房间绝不可被持久化到磁盘');
-    console.log('  临时房间排他检查: 临时房间未被写入磁盘 (符合规范)');
+    const savedRoomsAfterTemp = db.getPersistentRooms();
+    assert.strictEqual(savedRoomsAfterTemp.some(r => r.id === tempRoom.id), false, '临时房间绝不可被持久化到 SQLite 数据库');
+    console.log('  临时房间排他检查: 临时房间未被写入数据库 (符合规范)');
 
-    // 模拟服务重启：清空内存中的 rooms，从磁盘重新 load
+    // 模拟服务重启：清空内存中的 rooms，从 SQLite 重新 load
     console.log('  模拟 Node.js 服务重启...');
     roomManager.rooms.clear();
     assert.strictEqual(roomManager.rooms.size, 0, '内存房间数清零');
 
     roomManager.loadPersistentRooms();
-    assert.strictEqual(roomManager.rooms.size, 1, '从磁盘中成功恢复 1 个长期房间');
+    assert.strictEqual(roomManager.rooms.size, 1, '从 SQLite 数据库中成功恢复 1 个长期房间');
     const restoredRoom = roomManager.getRoom(roomA.id);
     assert.ok(restoredRoom, '长期房间应被完整恢复');
     assert.strictEqual(restoredRoom.name, '时钟测试房间');
     assert.strictEqual(restoredRoom.playlist.length, 3);
     assert.strictEqual(restoredRoom.isPlaying, false, '重启后应保持静止等待重连');
-    console.log(`✔ 测试 3 通过: 关键状态落盘与进程重启恢复机制运转正常\n`);
+    console.log(`✔ 测试 3 通过: 关键状态落盘与进程重启恢复机制运转正常 (SQLite)\n`);
 
     // -------------------------------------------------------------
     // 4. 验证凭据与密码安全加固 (SHA-256 Hashing)

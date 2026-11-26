@@ -32,10 +32,10 @@
 ├── config.json                        # 系统持久化配置文件（API、房间、管理员哈希等参数）
 │
 ├── data/                              # 运行时持久化关键状态数据目录
-│   ├── rooms_storage.json             # 长期房间元数据、歌单、锚点播放状态落盘
-│   └── admin_tokens.json              # 管理员有效活跃会话 Token 落盘
+│   └── listen.db                      # SQLite 数据库文件 (长期房间元数据、歌单、锚点播放状态、管理员活跃 Token)
 │
 ├── services/                          # 核心业务服务层
+│   ├── db.js                          # SQLite 数据库服务层 (基于 Node 原生 node:sqlite，WAL 高性能模式)
 │   ├── configService.js               # 动态配置、SHA-256 密码哈希与 Token 鉴权持久化
 │   ├── neteaseApi.js                  # 网易云音乐 API 深度封装（搜索、直链、解灰代理）
 │   └── roomManager.js                 # 房间状态机、锚点时钟、竞态版本控制、持久化与生命周期
@@ -353,20 +353,42 @@ state.roomVersion = syncData.version;
 
 ---
 
-## 九、状态持久化分层与服务重启恢复机制
+## 九、状态持久化分层与 SQLite 存储设计
 
 ### 1. 高频热状态与低频配置冷数据分层
 - **高频热状态（播放进行秒数）**：不再每秒写盘，而是完全由 `anchorSeconds + anchorTimestamp` 在内存中闭包计算，**磁盘零 I/O 损耗**；
-- **重要冷数据与配置**：房间元数据（ID、名称、属性、音质、密码哈希、房主指纹、歌单、当前索引、离线秒数），仅在状态发生实质变更时异步安全落盘。
+- **重要冷数据与配置**：房间元数据（ID、名称、属性、音质、密码哈希、房主指纹、歌单、当前索引、离线秒数），仅在状态发生实质变更时通过事务安全写入 SQLite 数据库。
 
-### 2. 持久化存储设计 (`data/rooms_storage.json`)
-- 持久化范围：所有**长期房间**（`!isTemporary`）；
-- 临时房间（`isTemporary: true`）恪守阅后即焚原则，严禁落盘；
-- 触发保存时机：创建长期房间、房主删除房间、调整歌单顺序、添加/删除歌曲、修改房间设置。
+### 2. SQLite 数据库持久化存储设计 (`data/listen.db`)
+系统已全面淘汰传统 `data/*.json` 文件存储，基于 Node.js 原生内置的高性能同步引擎 `node:sqlite`（`DatabaseSync`）构建底层数据库服务（[services/db.js](file:///d:/Downloads/工具/一起听/services/db.js)），运行于 **WAL (Write-Ahead Logging)** 模式，具备无并发锁死、原子性写入与崩溃恢复安全保障：
+- **核心数据表结构**：
+  1. **`rooms` 长期房间表**：
+     - `id TEXT PRIMARY KEY`：6 位大写房间唯一编号；
+     - `name TEXT NOT NULL`：房间名称；
+     - `created_at INTEGER` / `last_joined_at INTEGER`：创建时间戳与最后加入时间戳（用于超时清理）；
+     - `owner_user_id TEXT`：房主浏览器指纹 ID；
+     - `admin_user_ids TEXT`：管理员用户 ID 列表（JSON 序列化存储）；
+     - `playlist TEXT`：房间播放列表（歌曲对象数组序列化存储）；
+     - `current_index INTEGER`：当前播放曲目索引；
+     - `anchor_seconds REAL`：播放进度基准锚点秒数；
+     - `loop_mode TEXT`：循环模式（`list` / `single` / `random`）；
+     - `is_visible INTEGER`：是否公开展示在大厅（0/1）；
+     - `bitrate INTEGER`：房间音质码率；
+     - `password_hash TEXT`：加盐 SHA-256 房间密码哈希（无明文暴露）；
+     - `has_password INTEGER`：是否需要密码（0/1）；
+     - `version INTEGER`：竞态版本序号；
+     - `saved_state TEXT`：全员离线挂起保存状态；
+     - `updated_at INTEGER`：记录最后修改时间戳。
+  2. **`admin_tokens` 管理员认证会话表**：
+     - `token TEXT PRIMARY KEY`：32 字节高强度随机十六进制令牌；
+     - `created_at INTEGER`：生成时间戳；
+     - `expires_at INTEGER`：过期时间戳（默认 24 小时）。
+- **临时房间排他原则**：临时房间（`isTemporary: true`）严格恪守阅后即焚原则，仅保留在 Node.js 内存 Map 中，绝不写入 SQLite 数据库；
+- **平滑自动迁移机制**：服务初次启动或升级时，[services/db.js](file:///d:/Downloads/工具/一起听/services/db.js) 会自动检测 `data/` 目录下遗留的旧版 `rooms_storage.json` 与 `admin_tokens.json`，若存在则一次性导入 SQLite 数据库，并自动清除废弃的 JSON 文件。
 
 ### 3. 服务端重启无感恢复
 当 Node.js 进程重启（更新升级或崩溃自愈）：
-1. 服务启动时调用 `roomManager.loadPersistentRooms()` 从 `data/rooms_storage.json` 读取数据；
+1. 服务启动时调用 `roomManager.loadPersistentRooms()` 从 SQLite `rooms` 表查询全部长期房间；
 2. 恢复房间歌单与配置，初始化 `isPlaying = false`，等待成员进入；
 3. 客户端由于断线自动重连，使用浏览器指纹认领之前房间并进入；
 4. 房间激活并自动从上次留存的位置无缝续播。
@@ -383,7 +405,7 @@ state.roomVersion = syncData.version;
 
 ### 2. 管理员凭据哈希化
 - `config.json` 自动将明文 `adminPassword` 升级为 `adminPasswordHash` 并彻底抹除明文记录；
-- 管理员 Token 会话存储至 `data/admin_tokens.json`，支持 24 小时内跨重启保持登录态。
+- 管理员 Token 会话存储至 SQLite `admin_tokens` 表，支持 24 小时内跨重启保持登录态。
 
 ### 3. 公网安全部署建议 (Production Deployment)
 1. **反向代理与 HTTPS**：公网环境下必须通过 Caddy 或 Nginx 配置 SSL/TLS 证书，防止 WebSocket 明文抓包；
@@ -567,27 +589,30 @@ state.roomVersion = syncData.version;
 
 ## 十五、自动化测试套件说明
 
-项目配备了 7 套自动化测试脚本，全面覆盖从单元逻辑到并发网络竞态的全链路验证：
+项目配备了 8 套自动化测试脚本，全面覆盖从单元逻辑、SQLite 底层持久化到并发网络竞态的全链路验证：
 
 ```bash
-# 1. 验证 5 大架构增强：锚点时钟、缓冲起播对齐、竞态版本号、状态持久化落盘与密码哈希加固
+# 1. 验证 SQLite 数据库持久化：长期房间写入、临时房间排他、歌单与状态落盘、重启恢复、删除清理、Token 鉴权生命周期与旧 JSON 自动平滑迁移
+node tests/test_sqlite_storage.js
+
+# 2. 验证 5 大架构增强：锚点时钟、缓冲起播对齐、竞态版本号、SQLite 持久化落盘与密码哈希加固
 node tests/test_architectural_enhancements.js
 
-# 2. 验证管理后台各种路径变体（/#/admin、/admin、#/admin/ 等）解析与重定向
+# 3. 验证管理后台专属入口 (/admin/:secretPath) 解析、默认路径 (/admin/admin)、鉴权防护与动态路径热生效
 node tests/test_admin_route.js
 
-# 3. 验证房间密码机制、房主删除、错误类型精准区分、超时清理等全部逻辑 (12项全通)
+# 4. 验证房间密码机制、房主删除、错误类型精准区分、超时清理等全部逻辑 (12项全通)
 node tests/test_passwords_and_deletion.js
 
-# 4. 验证浏览器指纹计算、恒定不变性与断线重连身份认领
+# 5. 验证浏览器指纹计算、恒定不变性与断线重连身份认领
 node tests/test_fingerprint.js
 
-# 5. 验证本地存储分流与服务端零普通用户信息存储
+# 6. 验证本地存储分流与服务端零普通用户信息存储
 node tests/test_local_rooms_and_server_storage.js
 
-# 6. 验证三级角色权限、普通成员按钮隐藏与房间挂起恢复
+# 7. 验证三级角色权限、普通成员按钮隐藏与房间挂起恢复
 node tests/test_roles_and_rooms.js
 
-# 7. 验证管理后台隐蔽入口、Token 鉴权与配置热生效
+# 8. 验证管理后台隐蔽入口、Token 鉴权与配置热生效
 node tests/test_admin.js
 ```

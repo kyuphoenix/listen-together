@@ -3,8 +3,7 @@ const path = require('path');
 const crypto = require('crypto');
 const neteaseService = require('./neteaseApi');
 const configService = require('./configService');
-
-const ROOMS_STORAGE_FILE = path.join(__dirname, '..', 'data', 'rooms_storage.json');
+const db = require('./db');
 
 /**
  * 房间数据管理与生命周期调度
@@ -46,58 +45,50 @@ class RoomManager {
   }
 
   /**
-   * 从磁盘读取持久化长期房间
+   * 从 SQLite 数据库读取持久化长期房间
    */
   loadPersistentRooms() {
     try {
-      if (fs.existsSync(ROOMS_STORAGE_FILE)) {
-        const raw = fs.readFileSync(ROOMS_STORAGE_FILE, 'utf-8');
-        const list = JSON.parse(raw);
-        if (Array.isArray(list)) {
-          for (const r of list) {
-            if (!r.id || r.isTemporary) continue;
-            const room = {
-              id: r.id,
-              name: r.name || `音乐空间 ${r.id}`,
-              createdAt: r.createdAt || Date.now(),
-              lastJoinedAt: r.lastJoinedAt || Date.now(),
-              ownerSocketId: null,
-              ownerUserId: r.ownerUserId || null,
-              adminUserIds: new Set(r.adminUserIds || []),
-              members: new Map(),
-              playlist: r.playlist || [],
-              currentIndex: typeof r.currentIndex === 'number' ? r.currentIndex : -1,
-              isPlaying: false, // 服务端重启后保持静止，等待成员重连进入后再激活
-              anchorSeconds: typeof r.anchorSeconds === 'number' ? r.anchorSeconds : 0,
-              anchorTimestamp: Date.now(),
-              lastUpdateTimestamp: Date.now(),
-              loopMode: r.loopMode || 'list',
-              isTemporary: false,
-              isVisible: r.isVisible !== false,
-              bitrate: r.bitrate || 320000,
-              passwordHash: r.passwordHash || null,
-              hasPassword: Boolean(r.passwordHash),
-              version: r.version || 1,
-              savedState: r.savedState || null
-            };
-            this.rooms.set(room.id, room);
-          }
-          console.log(`[RoomManager] Restored ${this.rooms.size} persistent rooms from disk storage`);
-        }
+      const list = db.getPersistentRooms();
+      for (const r of list) {
+        if (!r.id || r.isTemporary) continue;
+        const room = {
+          id: r.id,
+          name: r.name || `音乐空间 ${r.id}`,
+          createdAt: r.createdAt || Date.now(),
+          lastJoinedAt: r.lastJoinedAt || Date.now(),
+          ownerSocketId: null,
+          ownerUserId: r.ownerUserId || null,
+          adminUserIds: r.adminUserIds instanceof Set ? r.adminUserIds : new Set(r.adminUserIds || []),
+          members: new Map(),
+          playlist: r.playlist || [],
+          currentIndex: typeof r.currentIndex === 'number' ? r.currentIndex : -1,
+          isPlaying: false, // 服务端重启后保持静止，等待成员重连进入后再激活
+          anchorSeconds: typeof r.anchorSeconds === 'number' ? r.anchorSeconds : 0,
+          anchorTimestamp: Date.now(),
+          lastUpdateTimestamp: Date.now(),
+          loopMode: r.loopMode || 'list',
+          isTemporary: false,
+          isVisible: r.isVisible !== false,
+          bitrate: r.bitrate || 320000,
+          passwordHash: r.passwordHash || null,
+          hasPassword: Boolean(r.passwordHash),
+          version: r.version || 1,
+          savedState: r.savedState || null
+        };
+        this.rooms.set(room.id, room);
       }
+      console.log(`[RoomManager] Restored ${this.rooms.size} persistent rooms from SQLite database`);
     } catch (e) {
-      console.warn('[RoomManager] Failed to load persistent rooms:', e.message);
+      console.warn('[RoomManager] Failed to load persistent rooms from SQLite:', e.message);
     }
   }
 
   /**
-   * 保存关键长期房间数据至磁盘
+   * 保存关键长期房间数据至 SQLite 数据库
    */
   savePersistentRooms() {
     try {
-      const dataDir = path.dirname(ROOMS_STORAGE_FILE);
-      if (!fs.existsSync(dataDir)) fs.mkdirSync(dataDir, { recursive: true });
-
       const list = [];
       for (const room of this.rooms.values()) {
         if (room.isTemporary) continue;
@@ -121,9 +112,9 @@ class RoomManager {
           savedState: room.savedState
         });
       }
-      fs.writeFileSync(ROOMS_STORAGE_FILE, JSON.stringify(list, null, 2), 'utf-8');
+      db.savePersistentRooms(list);
     } catch (e) {
-      console.error('[RoomManager] Save persistent rooms error:', e.message);
+      console.error('[RoomManager] Save persistent rooms to SQLite error:', e.message);
     }
   }
 
@@ -751,6 +742,7 @@ class RoomManager {
       const first = this.deletedRoomIds.values().next().value;
       this.deletedRoomIds.delete(first);
     }
+    db.deletePersistentRoom(room.id);
     this.savePersistentRooms();
     console.log(`[RoomManager] Room ${room.id} deleted. Total deleted tracked: ${this.deletedRoomIds.size}`);
     return true;
