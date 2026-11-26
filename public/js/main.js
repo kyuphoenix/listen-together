@@ -12,6 +12,10 @@ import { setupAdminListeners, checkAdminAuth } from './admin.js';
 
 function init() {
   elements.headerUsername.textContent = state.username;
+  if (elements.headerFpBadge) {
+    elements.headerFpBadge.textContent = `FP: ${state.fingerprint.shortId}`;
+    elements.headerFpBadge.title = `浏览器指纹标识: ${state.userId}\n(硬件/GPU/分辨率恒定识别)`;
+  }
   elements.createNickname.value = state.username;
   elements.joinNickname.value = state.username;
 

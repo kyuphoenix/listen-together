@@ -2,16 +2,18 @@
  * 全局状态与 DOM 元素索引
  */
 
+import { getBrowserFingerprint } from './fingerprint.js';
+
+// 获取基于浏览器硬件与渲染环境特征生成的稳定指纹
+const fp = getBrowserFingerprint();
+
 export const state = {
   socket: null,
   currentRoomId: null,
   roomState: null,
-  username: localStorage.getItem('listen_username') || `听友_${Math.floor(1000 + Math.random() * 9000)}`,
-  userId: localStorage.getItem('listen_user_id') || (() => {
-    const id = 'u_' + Math.random().toString(36).substr(2, 9);
-    localStorage.setItem('listen_user_id', id);
-    return id;
-  })(),
+  fingerprint: fp,
+  userId: fp.id,
+  username: localStorage.getItem('listen_username') || fp.defaultUsername,
   myRole: 'member', // 'owner' | 'admin' | 'member'
   audioUnlocked: false,
   isSeekingLocally: false,
@@ -28,6 +30,7 @@ export const elements = {
   userProfileArea: document.getElementById('userProfileArea'),
   headerAvatar: document.getElementById('headerAvatar'),
   headerUsername: document.getElementById('headerUsername'),
+  headerFpBadge: document.getElementById('headerFpBadge'),
   leaveRoomBtn: document.getElementById('leaveRoomBtn'),
   toastContainer: document.getElementById('toastContainer'),
 

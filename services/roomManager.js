@@ -117,6 +117,13 @@ class RoomManager {
     const actualUserId = userId || socketId;
     let role = 'member';
 
+    // 清理同一用户在房间内的旧连接（例如同一浏览器刷新、重连或多标签）
+    for (const [oldSocketId, m] of room.members.entries()) {
+      if (m.userId === actualUserId && oldSocketId !== socketId) {
+        room.members.delete(oldSocketId);
+      }
+    }
+
     if (room.members.size === 0) {
       if (room.ownerUserId && room.ownerUserId === actualUserId) {
         role = 'owner';
