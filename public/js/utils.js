@@ -37,18 +37,25 @@ export function showToast(message, type = 'info') {
 }
 
 export function switchView(viewName) {
+  elements.lobbyView?.classList.add('hidden');
+  elements.roomView?.classList.add('hidden');
+  elements.adminView?.classList.add('hidden');
+  elements.lobbyView?.classList.remove('active-view');
+  elements.roomView?.classList.remove('active-view');
+  elements.adminView?.classList.remove('active-view');
+
   if (viewName === 'room') {
-    elements.lobbyView.classList.remove('active-view');
-    elements.lobbyView.classList.add('hidden');
-    elements.roomView.classList.remove('hidden');
-    elements.roomView.classList.add('active-view');
-    elements.leaveRoomBtn.classList.remove('hidden');
+    elements.roomView?.classList.remove('hidden');
+    elements.roomView?.classList.add('active-view');
+    elements.leaveRoomBtn?.classList.remove('hidden');
+  } else if (viewName === 'admin') {
+    elements.adminView?.classList.remove('hidden');
+    elements.adminView?.classList.add('active-view');
+    elements.leaveRoomBtn?.classList.add('hidden');
   } else {
-    elements.roomView.classList.remove('active-view');
-    elements.roomView.classList.add('hidden');
-    elements.lobbyView.classList.remove('hidden');
-    elements.lobbyView.classList.add('active-view');
-    elements.leaveRoomBtn.classList.add('hidden');
+    elements.lobbyView?.classList.remove('hidden');
+    elements.lobbyView?.classList.add('active-view');
+    elements.leaveRoomBtn?.classList.add('hidden');
   }
 }
 

@@ -810,7 +810,7 @@ class RoomManager {
    * 3. 彻底减少 93% 以上的网络推送开销与整秒跳变问题
    */
   startGlobalClock() {
-    setInterval(() => {
+    this.clockTimer = setInterval(() => {
       this.clockTick = (this.clockTick || 0) + 1;
 
       // 每 30 秒执行一次长期未活跃房间自动清理检查
@@ -871,6 +871,17 @@ class RoomManager {
         }
       }
     }, 1000);
+
+    if (this.clockTimer && typeof this.clockTimer.unref === 'function') {
+      this.clockTimer.unref();
+    }
+  }
+
+  stopGlobalClock() {
+    if (this.clockTimer) {
+      clearInterval(this.clockTimer);
+      this.clockTimer = null;
+    }
   }
 }
 

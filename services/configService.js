@@ -37,6 +37,11 @@ class ConfigService {
     return crypto.createHash('sha256').update(pwd.trim()).digest('hex');
   }
 
+  normalizePath(p) {
+    if (!p || typeof p !== 'string') return '';
+    return p.trim().replace(/^[#/]+/, '').replace(/[#/]+$/, '').toLowerCase();
+  }
+
   load() {
     try {
       if (fs.existsSync(CONFIG_FILE)) {
@@ -45,7 +50,7 @@ class ConfigService {
         this.config = {
           ...DEFAULT_CONFIG,
           ...parsed,
-          adminPath: parsed.adminPath || DEFAULT_CONFIG.adminPath,
+          adminPath: this.normalizePath(parsed.adminPath) || DEFAULT_CONFIG.adminPath,
           api: { ...DEFAULT_CONFIG.api, ...(parsed.api || {}) },
           room: { ...DEFAULT_CONFIG.room, ...(parsed.room || {}) }
         };
@@ -129,7 +134,7 @@ class ConfigService {
 
   updateConfig(updates) {
     if (updates.adminPath && typeof updates.adminPath === 'string') {
-      const cleanPath = updates.adminPath.trim().replace(/^#?\/?/, '');
+      const cleanPath = this.normalizePath(updates.adminPath);
       if (cleanPath) {
         this.config.adminPath = cleanPath;
       }
@@ -146,8 +151,9 @@ class ConfigService {
 
   verifyPath(candidatePath) {
     if (!candidatePath) return false;
-    const clean = candidatePath.trim().replace(/^#?\/?/, '');
-    return (this.config.adminPath || 'admin') === clean;
+    const cleanCandidate = this.normalizePath(candidatePath);
+    const cleanConfigured = this.normalizePath(this.config.adminPath || 'admin');
+    return cleanCandidate !== '' && cleanCandidate === cleanConfigured;
   }
 
   verifyPassword(password) {

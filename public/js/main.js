@@ -35,14 +35,23 @@ function init() {
   handleRoute();
 }
 
+function normalizeClientPath(p) {
+  if (!p || typeof p !== 'string') return '';
+  return p.trim().replace(/^[#/]+/, '').replace(/[#/]+$/, '').toLowerCase();
+}
+
 /**
- * 客户端 Hash 路由解析 (支持部署者自定义后台路径)
+ * 客户端 Hash 与路径路由解析 (支持部署者自定义后台路径)
  */
 async function handleRoute() {
-  const hash = window.location.hash || '#/';
-  console.log('[Route] Current hash:', hash);
+  const hash = window.location.hash || '';
+  const pathname = window.location.pathname || '/';
+  console.log('[Route] Current hash:', hash, 'pathname:', pathname);
 
-  const candidatePath = hash.replace(/^#\/?/, '').trim();
+  let candidatePath = normalizeClientPath(hash);
+  if (!candidatePath && pathname !== '/' && pathname !== '/index.html') {
+    candidatePath = normalizeClientPath(pathname);
+  }
 
   // 若访问了非空 hash 路径，向后端验证是否为部署者配置的管理后台入口
   if (candidatePath && !candidatePath.startsWith('room=')) {
@@ -54,11 +63,7 @@ async function handleRoute() {
       });
       const verifyData = await verifyRes.json();
       if (verifyData.valid) {
-        elements.lobbyView.classList.add('hidden');
-        elements.roomView.classList.add('hidden');
-        elements.adminView.classList.remove('hidden');
-        elements.leaveRoomBtn.classList.add('hidden');
-
+        switchView('admin');
         checkAdminAuth();
         return;
       }
@@ -68,7 +73,6 @@ async function handleRoute() {
   }
 
   // 前台公开业务路由
-  elements.adminView.classList.add('hidden');
   if (state.currentRoomId) {
     switchView('room');
   } else {
@@ -262,5 +266,9 @@ function setupUIEventListeners() {
   });
 }
 
-// 页面加载完成执行
-window.addEventListener('DOMContentLoaded', init);
+// 页面加载完成执行（兼容 DOMContentLoaded 已触发与未触发两种时序）
+if (document.readyState === 'loading') {
+  document.addEventListener('DOMContentLoaded', init);
+} else {
+  init();
+}

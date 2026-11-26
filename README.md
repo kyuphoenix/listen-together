@@ -441,17 +441,55 @@ state.roomVersion = syncData.version;
 
 ### 1. 隐蔽入口机制 (`adminPath`)
 为了防止管理后台暴露给普通访客，前台界面**不设置任何指向管理页面的可见链接**：
-- 默认访问入口为 Hash 路由：`/#/admin`；
-- 部署者可在管理后台将其更改为任意私密路径，例如 `/#/my_secret_console_2026`；
-- 前端路由监听器在检测到 Hash 变更时向 `/api/admin/verify-path` 发送验证请求，只有部署者配置的路径才会被渲染为管理视图，其余路径直接落入听歌大厅。
+- **默认访问入口**：Hash 路由 `/#/admin`；
+- **全格式容错支持**：支持 `/#/admin`、`#/admin`、`/#/admin/`、`#/admin/` 以及直接在浏览器地址栏敲入 `http://localhost:3000/admin`（服务端会自动 302 重定向至 `/#/admin`）；
+- **大小写与斜杠自适应**：服务端与客户端均内置路径归一化解析算法（`normalizePath`），自动消除前导 `#`、`/`、尾随斜杠以及大小写差异；
+- **自定义安全路径**：部署者可在管理后台将其更改为任意私密路径，例如 `/#/my_secret_console_2026`；
+- **鉴权拦截**：前端路由监听器在检测到 Hash 或路径变更时向 `/api/admin/verify-path` 发送验证请求，只有部署者配置的路径才会被渲染为管理视图，其余路径直接落入听歌大厅。
 
-### 2. 管理员鉴权与 Token 机制 (`services/configService.js`)
+### 2. 配置文件说明 (`config.json` 与 `config.example.json`)
+项目根目录提供一份带有规范默认值的配置模版 [config.example.json](file:///d:/Downloads/工具/一起听/config.example.json)：
+```json
+{
+  "_comment": "一起听 (Listen Together) 示例配置文件。部署时可复制为 config.json 并根据需要修改。",
+  "adminPassword": "admin",
+  "adminPasswordHash": null,
+  "adminPath": "admin",
+  "api": {
+    "preferBitrate": 320000,
+    "enableUnblockMatch": true,
+    "cookie": "",
+    "customApiUrl": ""
+  },
+  "room": {
+    "defaultRoomName": "🎵 默认音乐大厅",
+    "maxPlaylistLength": 100,
+    "syncIntervalMs": 15000,
+    "driftToleranceSec": 1.8,
+    "maxInactiveDays": 7
+  }
+}
+```
+**配置参数详解**：
+- `adminPassword`：初始管理员密码（首次启动后系统会自动计算 SHA-256 哈希存入 `adminPasswordHash`，并自动抹除明文项以保障安全）。
+- `adminPath`：自定义隐蔽管理后台路径（默认 `admin`，即访问 `/#/admin`）。
+- `api.preferBitrate`：解析歌曲直链时的首选音质（`128000` 标准 / `320000` 极高 / `999000` 无损）。
+- `api.enableUnblockMatch`：是否开启 VIP / 灰色无版权歌曲的全网智能解灰匹配。
+- `api.cookie`：网易云账号认证凭据（可选，支持填入 VIP 账号 Cookie 解锁高品质音源）。
+- `api.customApiUrl`：第三方自建网易云 API 镜像服务地址（可选，留空则使用内置模块）。
+- `room.defaultRoomName`：新建房间默认占位名。
+- `room.maxPlaylistLength`：每个房间待播歌单容量上限。
+- `room.syncIntervalMs`：服务端低频时基校准广播间隔（默认 15000ms）。
+- `room.driftToleranceSec`：客户端播放时差自动校准容差窗口（默认 1.8s）。
+- `room.maxInactiveDays`：长期房间无人加入自动清理超时天数（默认 7 天）。
+
+### 3. 管理员鉴权与 Token 机制 (`services/configService.js`)
 - 登录必须提交管理员密码（支持 SHA-256 哈希匹配）；
 - 密码验证成功后生成随机 64 位十六进制 Bearer Token，持久化记录 24 小时有效；
 - 所有管理接口（`/api/admin/*`）强制经过 `authMiddleware` 校验；
 - 支持在线动态修改管理员密码，修改后旧 Token 立即失效。
 
-### 3. 动态配置持久化与热加载
+### 4. 动态配置持久化与热加载
 管理后台修改的 API 码率、解灰开关、网易云 Cookie、自定义 API 地址、长期房间不活跃清理天数 $n$ 等参数，调用 `POST /api/admin/config` 即时写入 [config.json](file:///d:/Downloads/工具/一起听/config.json) 并实时生效，无需重启 Node.js 进程。
 
 ---
@@ -527,24 +565,27 @@ state.roomVersion = syncData.version;
 
 ## 十五、自动化测试套件说明
 
-项目配备了 6 套自动化测试脚本，全面覆盖从单元逻辑到并发网络竞态的全链路验证：
+项目配备了 7 套自动化测试脚本，全面覆盖从单元逻辑到并发网络竞态的全链路验证：
 
 ```bash
 # 1. 验证 5 大架构增强：锚点时钟、缓冲起播对齐、竞态版本号、状态持久化落盘与密码哈希加固
 node tests/test_architectural_enhancements.js
 
-# 2. 验证房间密码机制、房主删除、错误类型精准区分、超时清理等全部逻辑 (12项全通)
+# 2. 验证管理后台各种路径变体（/#/admin、/admin、#/admin/ 等）解析与重定向
+node tests/test_admin_route.js
+
+# 3. 验证房间密码机制、房主删除、错误类型精准区分、超时清理等全部逻辑 (12项全通)
 node tests/test_passwords_and_deletion.js
 
-# 3. 验证浏览器指纹计算、恒定不变性与断线重连身份认领
+# 4. 验证浏览器指纹计算、恒定不变性与断线重连身份认领
 node tests/test_fingerprint.js
 
-# 4. 验证本地存储分流与服务端零普通用户信息存储
+# 5. 验证本地存储分流与服务端零普通用户信息存储
 node tests/test_local_rooms_and_server_storage.js
 
-# 5. 验证三级角色权限、普通成员按钮隐藏与房间挂起恢复
+# 6. 验证三级角色权限、普通成员按钮隐藏与房间挂起恢复
 node tests/test_roles_and_rooms.js
 
-# 6. 验证管理后台隐蔽入口、Token 鉴权与配置热生效
+# 7. 验证管理后台隐蔽入口、Token 鉴权与配置热生效
 node tests/test_admin.js
 ```

@@ -1,0 +1,19 @@
+{
+  "_comment": "一起听 (Listen Together) 示例配置文件。部署时可复制为 config.json 并根据需要修改。",
+  "adminPassword": "admin",
+  "adminPasswordHash": null,
+  "adminPath": "admin",
+  "api": {
+    "preferBitrate": 320000,
+    "enableUnblockMatch": true,
+    "cookie": "",
+    "customApiUrl": ""
+  },
+  "room": {
+    "defaultRoomName": "🎵 默认音乐大厅",
+    "maxPlaylistLength": 100,
+    "syncIntervalMs": 15000,
+    "driftToleranceSec": 1.8,
+    "maxInactiveDays": 7
+  }
+}

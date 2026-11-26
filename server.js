@@ -33,6 +33,16 @@ roomManager.setIo(io);
 app.use('/api/admin', adminRoutes);
 app.use('/api', apiRoutes);
 
+// 支持直接在浏览器地址栏访问 /admin 等自定义后台路径，自动重定向到 Hash 路由 /#/:adminPath
+app.get('/:path', (req, res, next) => {
+  const reqPath = req.params.path;
+  if (configService.verifyPath(reqPath)) {
+    const cleanAdmin = configService.normalizePath(configService.getRawConfig().adminPath || 'admin');
+    return res.redirect(`/#/${cleanAdmin}`);
+  }
+  next();
+});
+
 // 注册 WebSocket 模块
 setupRoomSocketHandlers(io, roomManager);
 
@@ -44,6 +54,14 @@ server.listen(PORT, () => {
   console.log(`🌐 访问地址: http://localhost:${PORT}`);
   console.log(`⚙️ 管理后台: http://localhost:${PORT}/#/${currentAdminPath} (由部署者配置，默认密码: admin)`);
   console.log(`===============================================`);
+});
+
+// 优雅退出处理
+process.on('SIGINT', () => {
+  server.close(() => process.exit(0));
+});
+process.on('SIGTERM', () => {
+  server.close(() => process.exit(0));
 });
 
 module.exports = { app, server, io, roomManager };
