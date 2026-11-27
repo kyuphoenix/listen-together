@@ -58,6 +58,8 @@ export const elements = {
   showRecoveryBtn: document.getElementById('showRecoveryBtn'),
   joinRoomPassword: document.getElementById('joinRoomPassword'),
   joinRoomBtn: document.getElementById('joinRoomBtn'),
+  randomRoomBtn: document.getElementById('randomRoomBtn'),
+  randomRoomTopBtn: document.getElementById('randomRoomTopBtn'),
   refreshRoomsBtn: document.getElementById('refreshRoomsBtn'),
   roomsList: document.getElementById('roomsList'),
   myCreatedRoomsSection: document.getElementById('myCreatedRoomsSection'),

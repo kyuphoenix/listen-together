@@ -657,6 +657,9 @@ cp config.example.json config.json
 - **`GET /api/rooms`**
   - 获取当前大厅可见的活跃房间列表。
   - 响应：`{ success: true, rooms: [...] }`
+- **`GET /api/rooms/random`**
+  - 随机获取一个公开且免密的房间，优先返回当前有在线用户的房间。
+  - 响应：`{ success: true, room: { id, name, memberCount, ... } }` 或 `{ success: false, message: '暂无免密的公开房间' }`
 - **`GET /api/room/:id`**
   - 只返回 `state: { id, name, hasPassword, isTemporary }`，不返回成员、歌单或身份信息。
   - 若房间已删除返回 404：`{ success: false, code: 'ROOM_DELETED', message: '该房间已删除' }`

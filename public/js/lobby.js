@@ -121,4 +121,30 @@ export function setupLobbyListeners() {
     unlockAudio();
     joinRoom(roomId, password);
   });
+
+  // 随机进入公开且免密的房间（优先有用户的房间）
+  const handleRandomJoin = async () => {
+    try {
+      const res = await fetch('/api/rooms/random');
+      const data = await res.json();
+      if (!data.success || !data.room) {
+        return showToast(data.message || '暂无免密的公开房间，快去创建一个吧！', 'info');
+      }
+      const targetRoom = data.room;
+      unlockAudio();
+      if (elements.joinRoomId) {
+        elements.joinRoomId.value = targetRoom.id;
+      }
+      if (elements.joinRoomPassword) {
+        elements.joinRoomPassword.value = '';
+      }
+      showToast(`正在随机进入【${targetRoom.name}】...`, 'info');
+      joinRoom(targetRoom.id);
+    } catch (e) {
+      showToast('获取房间信息失败，请稍后重试', 'error');
+    }
+  };
+
+  elements.randomRoomBtn?.addEventListener('click', handleRandomJoin);
+  elements.randomRoomTopBtn?.addEventListener('click', handleRandomJoin);
 }

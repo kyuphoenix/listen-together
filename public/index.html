@@ -117,7 +117,10 @@
             <label for="joinRoomPassword">房间密码 (选填)</label>
             <input type="password" id="joinRoomPassword" placeholder="无密码房间无需填写" maxlength="20">
           </div>
-          <button id="joinRoomBtn" class="btn btn-secondary btn-block">加入房间</button>
+          <div class="lobby-action-row">
+            <button id="joinRoomBtn" class="btn btn-secondary">加入房间</button>
+            <button id="randomRoomBtn" class="btn btn-primary">🎲 随机进入</button>
+          </div>
           <details class="recovery-form">
             <summary>使用恢复码找回长期房间</summary>
             <p class="modal-desc">填写上方房间号，再输入私有恢复码。找回后会生成新的恢复码。</p>
@@ -159,7 +162,10 @@
       <section class="active-rooms-section">
         <div class="section-title-bar">
           <h3>🔥 活跃房间 (公开)</h3>
-          <button id="refreshRoomsBtn" class="btn btn-ghost btn-sm">刷新列表</button>
+          <div class="section-actions">
+            <button id="randomRoomTopBtn" class="btn btn-primary btn-sm">🎲 随机进入房间</button>
+            <button id="refreshRoomsBtn" class="btn btn-ghost btn-sm">刷新列表</button>
+          </div>
         </div>
         <div id="roomsList" class="rooms-grid">
           <div class="empty-hint">正在加载活跃房间...</div>

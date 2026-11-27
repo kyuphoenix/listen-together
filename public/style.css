@@ -488,6 +488,22 @@ input:read-only:focus {
   font-weight: 700;
 }
 
+.section-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.lobby-action-row {
+  display: flex;
+  gap: 12px;
+  margin-top: 10px;
+}
+
+.lobby-action-row .btn {
+  flex: 1;
+}
+
 .rooms-grid {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));

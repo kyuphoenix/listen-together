@@ -11,6 +11,18 @@ router.get('/rooms', (req, res) => {
   res.json({ success: true, rooms: roomManager.listRooms() });
 });
 
+// 随机获取公开且无密码的房间（优先有在线用户的房间）
+router.get('/rooms/random', (req, res) => {
+  const rooms = roomManager.listRooms().filter(r => r.isVisible !== false && !r.hasPassword);
+  if (!rooms.length) {
+    return res.json({ success: false, message: '暂无免密的公开房间' });
+  }
+  const withMembers = rooms.filter(r => (r.memberCount || 0) > 0);
+  const candidates = withMembers.length > 0 ? withMembers : rooms;
+  const room = candidates[Math.floor(Math.random() * candidates.length)];
+  res.json({ success: true, room });
+});
+
 // 公开预览只返回加入前所需的信息；完整状态仅通过房间频道发送给成员
 router.get('/room/:id', (req, res) => {
   const roomId = req.params.id ? req.params.id.toUpperCase() : '';

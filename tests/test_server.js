@@ -1,7 +1,7 @@
 const assert = require('node:assert/strict');
 const { withServer, operation, nextEvent } = require('./harness');
 
-withServer(async ({ guest, connect, request }) => {
+withServer(async ({ guest, connect, request, roomManager }) => {
   const owner = await connect(await guest('用户A'));
   const member = await connect(await guest('用户B'));
   const { roomId } = await operation(owner, 'create_room', { roomName: '同步测试房间' }, 'created_room_success');
@@ -37,4 +37,18 @@ withServer(async ({ guest, connect, request }) => {
   for (const field of ['playlist', 'members', 'currentSong', 'ownerUserId', 'passwordHash', 'recoveryCode']) {
     assert.ok(!(field in summary), `public preview must not expose ${field}`);
   }
+
+  // 验证随机进入公开免密房间接口（优先有用户的房间）
+  // 1. 创建私密房间与带密码房间，验证不会被随机匹配
+  const privateRoom = roomManager.createRoom('隐藏房间', '测试者', { isVisible: false, isTemporary: true });
+  const pwdRoom = roomManager.createRoom('密码房间', '测试者', { password: '123', isTemporary: true });
+  // 2. 当前已有拥有2名成员的公开免密房间 roomId，创建另一个无人公开免密房间
+  const emptyRoom = roomManager.createRoom('空闲房间', '测试者', { isVisible: true, isTemporary: true });
+
+  const randomRes = await (await request('/api/rooms/random')).json();
+  assert.equal(randomRes.success, true);
+  // 必须优先匹配拥有用户的房间 (roomId) 而非 emptyRoom、pwdRoom、privateRoom
+  assert.equal(randomRes.room.id, roomId);
+  assert.equal(randomRes.room.memberCount, 2);
+  assert.equal(randomRes.room.hasPassword, false);
 }).catch(err => { console.error(err); process.exitCode = 1; });
