@@ -46,7 +46,7 @@ async function playlist({ chkszApiKey: key }, id) {
 async function songUrl({ chkszApiKey: key }, id, br) {
   const bitrate = nonnegativeInt(br);
   if (!bitrate) throw new Error('Invalid bitrate');
-  const level = bitrate <= 128000 ? 'standard' : bitrate <= 320000 ? 'exhigh' : 'lossless';
+  const level = bitrate > 999000 ? 'hires' : (bitrate <= 128000 ? 'standard' : bitrate <= 320000 ? 'exhigh' : 'lossless');
   return audioRecord(await get(key, '/api/163_music', { id, level, type: 'json' }), key);
 }
 

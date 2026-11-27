@@ -61,7 +61,7 @@ export function renderRoomState(room) {
   elements.roomTypeBadge.textContent = room.isTemporary ? '⚡ 临时房间' : '💾 长期房间';
   elements.roomTypeBadge.className = `badge badge-type`;
   elements.roomVisibleBadge.textContent = room.isVisible !== false ? '🌐 公开' : '🔒 私密';
-  elements.roomBitrateBadge.textContent = `🎧 ${Math.round((room.bitrate || 320000) / 1000)}k`;
+  elements.roomBitrateBadge.textContent = room.bitrate >= 1999000 ? '🎧 Hi-Res' : `🎧 ${Math.round((room.bitrate || 320000) / 1000)}k`;
 
   // 房主专属设置按钮与删除按钮显示控制
   if (state.myRole === 'owner') {

@@ -51,7 +51,7 @@ export function renderActiveRooms(rooms) {
       </div>
       <div class="room-card-meta">
         <span>👥 ${r.memberCount} 人 · ${r.isTemporary ? '⚡临时' : '💾长期'}</span>
-        <span>🎧 ${Math.round((r.bitrate || 320000) / 1000)}k</span>
+        <span>🎧 ${r.bitrate >= 1999000 ? 'Hi-Res' : `${Math.round((r.bitrate || 320000) / 1000)}k`}</span>
       </div>
     `;
 

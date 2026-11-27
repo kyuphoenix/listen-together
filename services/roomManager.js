@@ -590,7 +590,7 @@ class RoomManager {
 
     if (settings.bitrate) {
       const newBitrate = parseInt(settings.bitrate);
-      if ([128000, 320000, 999000].includes(newBitrate)) {
+      if ([128000, 320000, 999000, 1999000].includes(newBitrate)) {
         const currentSong = room.playlist[room.currentIndex];
         if (currentSong) {
           const member = room.members.get(callerSocketId);

@@ -102,7 +102,7 @@
   version: 12,                        // 状态递增版本号 (用于并发切歌与 Seek 竞态控制)
   isTemporary: false,                 // 是否为临时房间 (true/false)
   isVisible: true,                    // 大厅是否可见 (true/false)
-  bitrate: 320000,                    // 房间播放音质 (128000 / 320000 / 999000)
+  bitrate: 320000,                    // 房间播放音质 (128000 / 320000 / 999000 / 1999000)
   passwordHash: "a9b8c7...",          // 加盐 SHA-256 密码哈希 (内存与磁盘绝不存明文)
   hasPassword: true,                  // 公开属性：是否设有访问密码
   createdAt: 1774000000000,           // 房间创建时间戳
@@ -501,7 +501,7 @@ ChKSz 搜索使用 `/api/163_search`，歌词和歌单使用 `/api/163_lyric`、
 - `duration`：时长（秒）；上游未提供时为 0，播放时可从音频元数据补齐。
 
 ### 2. 动态码率解析与解灰降级匹配
-1. **主直链解析**：调用 `song_url` 传入房间配置的码率（320000 / 128000 / 999000），提取高品质音频地址。
+1. **主直链解析**：调用 `song_url` 传入房间配置的码率（320000 / 128000 / 999000 / 1999000），提取高品质音频地址。
 2. **智能解灰降级**：
    当歌曲由于版权保护、VIP 专属导致直链为空或失效时，若配置项 `enableUnblockMatch` 开启，系统自动调用 `song_url_match` 在全网备用音源中检索等价音频，保证所有加入歌单的歌曲皆能正常出声。
 
@@ -585,7 +585,7 @@ cp config.example.json config.json
 **配置参数详解**：
 - `adminPassword`：初始管理员密码（首次启动后系统会自动计算 SHA-256 哈希存入 `adminPasswordHash`，并自动抹除明文项以保障安全）。
 - `adminPath`：自定义隐蔽管理后台入口后缀（默认 `admin`，即完整访问路径为 `/admin/admin`；修改为 `xxx` 后即变为 `/admin/xxx`）。
-- `api.preferBitrate`：解析歌曲直链时的首选音质（`128000` 标准 / `320000` 极高 / `999000` 无损）。
+- `api.preferBitrate`：解析歌曲直链时的首选音质（`128000` 标准 / `320000` 极高 / `999000` 无损 / `1999000` Hi-Res）。
 - `api.enableUnblockMatch`：是否开启 VIP / 灰色无版权歌曲的全网智能解灰匹配。
 - 网易云 Cookie：在后台单独设置；管理接口只返回 `api.hasCookie`。凭据单独保存在配置文件旁的 `.cookie` 文件（默认 `config.json.cookie`）中，不是加密存储。限制服务器文件与备份的读取权限，不要提交或公开该文件。
 - `api.customApiUrl`：受信任的自建网易云 API 根地址（可选，留空使用内置模块）；如已有 Cookie，切换到不同来源的上游时须重新提供或明确清除凭据。

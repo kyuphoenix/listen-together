@@ -200,7 +200,7 @@ function renderCreatedRoomsList() {
       <div class="my-room-footer">
         <div class="my-room-tags">
           <span class="tag-chip">${r.isTemporary ? '⚡临时' : '💾长期'}</span>
-          <span class="tag-chip">🎧${Math.round((r.bitrate || 320000) / 1000)}k</span>
+          <span class="tag-chip">🎧${r.bitrate >= 1999000 ? 'Hi-Res' : `${Math.round((r.bitrate || 320000) / 1000)}k`}</span>
         </div>
         <button class="btn btn-primary btn-xs btn-enter-room" data-id="${r.id}">进入管理 ➔</button>
       </div>
@@ -266,7 +266,7 @@ function renderJoinedRoomsList() {
       <div class="my-room-footer">
         <div class="my-room-tags">
           <span class="tag-chip">${r.isTemporary ? '⚡临时' : '💾长期'}</span>
-          <span class="tag-chip">🎧${Math.round((r.bitrate || 320000) / 1000)}k</span>
+          <span class="tag-chip">🎧${r.bitrate >= 1999000 ? 'Hi-Res' : `${Math.round((r.bitrate || 320000) / 1000)}k`}</span>
         </div>
         <button class="btn btn-primary btn-xs btn-enter-room" data-id="${r.id}">立即进入 ➔</button>
       </div>

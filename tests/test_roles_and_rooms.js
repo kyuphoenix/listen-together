@@ -28,7 +28,7 @@ withServer(async ({ guest, connect, request }) => {
   const revoked = await operation(owner, 'revoke_admin', { roomId, targetSocketId: secondTab.id }, 'room_state', secondTab);
   assert.equal(role(revoked, member), 'member');
   assert.equal(role(revoked, secondTab), 'member');
-  const settings = { name: '已公开', isVisible: true, bitrate: 999000 };
+  const settings = { name: '已公开', isVisible: true, bitrate: 1999000 };
   const updated = await operation(owner, 'update_room_settings', { roomId, settings }, 'room_state', secondTab);
   for (const [key, value] of Object.entries(settings)) assert.equal(updated[key], value);
   assert.equal((await lobby()).find(r => r.id === roomId)?.bitrate, settings.bitrate);

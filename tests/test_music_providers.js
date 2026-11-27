@@ -288,7 +288,7 @@ async function run({ base, request, roomManager }) {
     assert.equal(persisted.getRawConfig().api.chkszApiKey, key);
     assert.equal((await publicRequest(searchPath)).success, true);
     checkCall('chksz', 'search', searchParams('chksz'));
-    for (const [br, level] of [[128000, 'standard'], [999000, 'lossless']]) {
+    for (const [br, level] of [[128000, 'standard'], [999000, 'lossless'], [1999000, 'hires']]) {
       songStore.clear();
       const result = await publicRequest(`/api/download?id=${ids.chksz}&br=${br}`);
       checkCall('chksz', 'download', { id: ids.chksz, level, type: 'json' });

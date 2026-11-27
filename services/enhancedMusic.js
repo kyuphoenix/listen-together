@@ -72,7 +72,16 @@ async function songDetail(cfg, id) {
 async function songUrl(cfg, id, br) {
   // Keep the historical Enhanced-only fallbacks. No CHKSZ request, key or URL is involved.
   let body;
-  try { body = await call(cfg, 'song_url', { id, br }); } catch { /* public outer link below */ }
+  const level = br > 999000 ? 'hires' : (br <= 128000 ? 'standard' : br <= 320000 ? 'exhigh' : 'lossless');
+  try {
+    body = await call(cfg, 'song_url', { id, br, level });
+    if (!body?.data?.[0]?.url && !cfg.customApiUrl && br > 999000) {
+      try {
+        const v1Res = await sdk.song_url_v1({ id, level, cookie: cfg.cookie });
+        if (v1Res?.body?.data?.[0]?.url) body = v1Res.body;
+      } catch { /* ignore */ }
+    }
+  } catch { /* public outer link below */ }
   const data = body?.data?.[0];
   if (data?.url) return audioRecord(data, cfg.chkszApiKey);
   if (body && cfg.enableUnblockMatch !== false) {
