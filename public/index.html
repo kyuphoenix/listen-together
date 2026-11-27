@@ -83,10 +83,10 @@
           <div class="form-group">
             <label for="createRoomBitrate">初始播放音质</label>
             <select id="createRoomBitrate" class="admin-select">
-              <option value="320000">320kbps (极高品质 / exhigh)</option>
-              <option value="128000">128kbps (标准品质 / standard)</option>
-              <option value="999000">999kbps (无损品质 / lossless)</option>
-              <option value="1999000">1999kbps (Hi-Res / 无损高解析)</option>
+              <option value="128000">标准(standard)</option>
+              <option value="320000" selected>极高(exhigh)</option>
+              <option value="999000">无损(lossless)</option>
+              <option value="1999000">Hi-Res(hires)</option>
             </select>
           </div>
           <div class="form-group checkbox-group" style="margin-top: 6px;">
@@ -398,10 +398,10 @@
           <div class="form-group">
             <label for="setRoomBitrate">房间播放音质 (对后续和当前播放歌曲生效)</label>
             <select id="setRoomBitrate" class="admin-select">
-              <option value="320000">320kbps (极高品质 / exhigh)</option>
-              <option value="128000">128kbps (标准品质 / standard)</option>
-              <option value="999000">999kbps (无损品质 / lossless)</option>
-              <option value="1999000">1999kbps (Hi-Res / 无损高解析)</option>
+              <option value="128000">标准(standard)</option>
+              <option value="320000" selected>极高(exhigh)</option>
+              <option value="999000">无损(lossless)</option>
+              <option value="1999000">Hi-Res(hires)</option>
             </select>
           </div>
           <div class="form-group">
@@ -505,14 +505,14 @@
             </div>
             <div class="admin-grid-2">
               <div class="form-group">
-                <label for="cfgPreferBitrate">音频偏好码率</label>
+                <label for="cfgPreferBitrate">音频偏好音质</label>
                 <select id="cfgPreferBitrate" class="admin-select">
-                  <option value="320000">320kbps (极高品质 / exhigh)</option>
-                  <option value="128000">128kbps (标准品质 / standard)</option>
-                  <option value="999000">999kbps (无损品质 / lossless)</option>
-                  <option value="1999000">1999kbps (Hi-Res / 无损高解析)</option>
+                  <option value="128000">标准(standard)</option>
+                  <option value="320000" selected>极高(exhigh)</option>
+                  <option value="999000">无损(lossless)</option>
+                  <option value="1999000">Hi-Res(hires)</option>
                 </select>
-                <small class="form-hint">解析直链时优先请求的码率音质</small>
+                <small class="form-hint">解析直链时优先请求的音质级别</small>
               </div>
               <div class="form-group" id="cfgUnblockGroup">
                 <label for="cfgEnableUnblock">灰色/VIP歌曲解灰智能匹配</label>
