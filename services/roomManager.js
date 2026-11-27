@@ -1,9 +1,12 @@
-const fs = require('fs');
-const path = require('path');
 const crypto = require('crypto');
 const neteaseService = require('./neteaseApi');
 const configService = require('./configService');
+const songStore = require('./songStore');
 const db = require('./db');
+
+// 距离播完还有这么多秒时，提前解析下一首直链，给客户端留出预缓冲时间。
+const PREFETCH_LEAD_SECONDS = 15;
+const URL_PRUNE_INTERVAL_TICKS = 3600;
 
 /**
  * 房间数据管理与生命周期调度
@@ -16,6 +19,7 @@ const db = require('./db');
 class RoomManager {
   constructor() {
     this.rooms = new Map();
+    this.newRooms = new WeakSet(); // Only newly created rooms may receive an initial recovery code.
     this.deletedRoomIds = new Set();
     this.clockTick = 0;
     this.io = null;
@@ -61,7 +65,8 @@ class RoomManager {
           ownerUserId: r.ownerUserId || null,
           adminUserIds: r.adminUserIds instanceof Set ? r.adminUserIds : new Set(r.adminUserIds || []),
           members: new Map(),
-          playlist: r.playlist || [],
+          // 歌单只保存歌曲 ID 引用，元数据与直链统一从全局歌曲缓存水合。
+          playlist: this.normalizePlaylist(r.playlist || []),
           currentIndex: typeof r.currentIndex === 'number' ? r.currentIndex : -1,
           isPlaying: false, // 服务端重启后保持静止，等待成员重连进入后再激活
           anchorSeconds: typeof r.anchorSeconds === 'number' ? r.anchorSeconds : 0,
@@ -92,6 +97,15 @@ class RoomManager {
       const list = [];
       for (const room of this.rooms.values()) {
         if (room.isTemporary) continue;
+        // 兼容直接写入歌单的旧调用：先确保元数据进入全局缓存，落库仍只保存引用。
+        for (const item of room.playlist) {
+          if (item?.name && !songStore.getSong(item.id)) {
+            songStore.upsert({
+              id: item.id, name: item.name, artists: item.artists || item.artist,
+              album: item.album, cover: item.cover, duration: item.duration
+            });
+          }
+        }
         list.push({
           id: room.id,
           name: room.name,
@@ -99,7 +113,14 @@ class RoomManager {
           lastJoinedAt: room.lastJoinedAt,
           ownerUserId: room.ownerUserId,
           adminUserIds: Array.from(room.adminUserIds),
-          playlist: room.playlist,
+          // 只落库歌曲引用，元数据与直链由全局缓存按 ID 水合。
+          playlist: room.playlist.map(item => ({
+            uid: item.uid,
+            id: String(item.id),
+            ...(item.addedBy ? { addedBy: item.addedBy } : {}),
+            ...(Number.isFinite(item.addedAt) ? { addedAt: item.addedAt } : {}),
+            ...(Number(item.duration) > 0 ? { duration: Number(item.duration) } : {})
+          })),
           currentIndex: room.currentIndex,
           anchorSeconds: this.getCurrentPlaybackSeconds(room),
           loopMode: room.loopMode,
@@ -132,8 +153,120 @@ class RoomManager {
     const currentSong = room.currentIndex >= 0 && room.currentIndex < room.playlist.length
       ? room.playlist[room.currentIndex]
       : null;
-    const maxDuration = currentSong ? (currentSong.duration || Infinity) : Infinity;
+    const maxDuration = currentSong ? (this.getSongDuration(currentSong) || Infinity) : Infinity;
     return Math.min(total, maxDuration);
+  }
+
+
+  /**
+   * 歌单条目只保存歌曲 ID（+ 房间内的操作句柄 uid），
+   * 名称、封面、时长和直链统一从全局歌曲缓存按 ID 解析。
+   */
+  normalizePlaylist(list) {
+    if (!Array.isArray(list)) return [];
+    return list.filter(item => item && item.id).map(item => {
+      const id = String(item.id);
+      // 旧版本把完整歌曲对象写进歌单；升级时把其中的元数据补录进全局缓存，
+      // 之后落库只保留引用。缺失元数据的新条目交给后续接口补全。
+      if (!songStore.getSong(id) && (item.name || item.cover || Number(item.duration) > 0)) {
+        songStore.upsert({
+          id,
+          name: item.name,
+          artists: item.artists || item.artist,
+          album: item.album,
+          cover: item.cover,
+          duration: item.duration,
+          fee: item.fee
+        });
+      }
+      const meta = songStore.getSong(id);
+      return {
+        uid: typeof item.uid === 'string' && item.uid ? item.uid : `${id}_${Math.random().toString(36).slice(2, 7)}`,
+        id,
+        ...(meta ? { name: meta.name, artists: meta.artists, album: meta.album, cover: meta.cover } : {}),
+        ...(this.getSongDuration({ id, duration: item.duration }) > 0
+          ? { duration: this.getSongDuration({ id, duration: item.duration }) } : {}),
+        ...(item.addedBy ? { addedBy: item.addedBy } : {}),
+        ...(Number.isFinite(item.addedAt) ? { addedAt: item.addedAt } : {})
+      };
+    });
+  }
+
+  /**
+   * 把缓存里的歌曲信息与当前房间码率的直链合成为客户端可见条目。
+   * 直链以全局缓存为准：别的房间刷新过后，这里立即拿到最新地址。
+   */
+  hydrateSong(room, item) {
+    if (!item) return null;
+    const id = String(item.id);
+    const meta = songStore.getSong(id);
+    const cached = songStore.getAudio(id, room.bitrate);
+    return {
+      ...item,
+      ...(meta ? { name: meta.name, artists: meta.artists, album: meta.album, cover: meta.cover } : {}),
+      duration: this.getSongDuration(item),
+      url: cached?.url || item.url || null,
+      streamUrl: `/api/stream?id=${id}&br=${room.bitrate}`
+    };
+  }
+
+  getSongDuration(item) {
+    if (!item) return 0;
+    const meta = songStore.getSong(item.id);
+    if (meta && Number(meta.duration) > 0) return Number(meta.duration);
+    return Number(item.duration) > 0 ? Number(item.duration) : 0;
+  }
+
+  /**
+   * 解析单曲直链：优先用已预取的结果，其次交给带全局缓存的 neteaseService。
+   * force=true 时跳过快取，用于直链失效后的重新解析。
+   */
+  async resolveSongAudio(room, song, { force = false } = {}) {
+    const bitrate = room.bitrate || 320000;
+    if (!force) {
+      if (room.prefetch?.songUid === song.uid && room.prefetch.url) {
+        return { url: room.prefetch.url, cached: true };
+      }
+      // 所有房间共享同一份缓存：同一首歌在有效期内直接复用，不再请求上游。
+      const cached = songStore.getAudio(song.id, bitrate);
+      if (cached?.url) return { ...cached, cached: true };
+    }
+    const result = await neteaseService.getSongUrl(song.id, bitrate, force ? { force: true } : undefined);
+    if (result?.url) songStore.putAudio(song.id, bitrate, result);
+    return result || {};
+  }
+
+  /**
+   * 提前解析下一首直链并广播给房间成员，供客户端预缓冲。
+   * 同一首只预取一次；并发预取合并。
+   */
+  async prefetchNextSong(room, index) {
+    const song = room.playlist[index];
+    if (!song) return null;
+    if (room.prefetch?.songUid === song.uid && room.prefetch.url) return room.prefetch;
+    if (room.prefetchInflight === song.uid) return null;
+    const bitrate = room.bitrate || 320000;
+    let url = room.prefetch?.songUid === song.uid ? room.prefetch.url : '';
+    if (!url) {
+      const cached = songStore.getAudio(song.id, bitrate);
+      if (cached?.url) {
+        url = cached.url;
+      } else {
+        room.prefetchInflight = song.uid;
+        try {
+          const result = await neteaseService.getSongUrl(song.id, bitrate);
+          if (result?.url) songStore.putAudio(song.id, bitrate, result);
+          url = result?.url || '';
+        } catch { /* 预取失败不阻塞播放，切歌时会再解析 */ }
+        finally { room.prefetchInflight = null; }
+      }
+    }
+    if (!url || this.rooms.get(room.id) !== room) return null;
+    room.prefetch = { songUid: song.uid, songId: song.id, url, at: Date.now() };
+    this.io?.to(`room:${room.id}`).emit('song_url_prefetched', {
+      songUid: song.uid, songId: song.id, url, streamUrl: `/api/stream?id=${song.id}&br=${bitrate}`
+    });
+    return room.prefetch;
   }
 
   /**
@@ -173,6 +306,7 @@ class RoomManager {
     };
 
     this.rooms.set(id, room);
+    this.newRooms.add(room);
     console.log(`[RoomManager] Room created: ${room.name} (${id}), isTemporary: ${isTemporary}, isVisible: ${isVisible}, bitrate: ${bitrate}, hasPassword: ${hasPassword}`);
 
     if (!isTemporary) {
@@ -180,6 +314,40 @@ class RoomManager {
     }
 
     return room;
+  }
+
+  issueRecoveryCode(room) {
+    if (room?.isTemporary) return undefined;
+    if (!this.newRooms.has(room) || this.rooms.get(room.id) !== room) {
+      throw new Error('仅新建长期房间可签发恢复码');
+    }
+    const code = crypto.randomBytes(32).toString('base64url');
+    const hash = crypto.createHash('sha256').update(code).digest('hex');
+    if (!db.issueRecoveryCode(room.id, hash)) throw new Error('无法签发房主恢复码');
+    return code;
+  }
+
+  recoverOwner(roomId, code, newUserId) {
+    const invalid = () => Object.assign(new Error('房间或恢复码无效'), { code: 'INVALID_RECOVERY_CODE' });
+    const room = typeof roomId === 'string' && this.getRoom(roomId);
+    if (!room || room.isTemporary || typeof code !== 'string' || code.length !== 43 ||
+        !/^[A-Za-z0-9_-]+$/.test(code) || typeof newUserId !== 'string' || !newUserId.trim()) {
+      throw invalid();
+    }
+    const oldHash = crypto.createHash('sha256').update(code).digest('hex');
+    const recoveryCode = crypto.randomBytes(32).toString('base64url');
+    const newHash = crypto.createHash('sha256').update(recoveryCode).digest('hex');
+    const admins = new Set(room.adminUserIds);
+    admins.delete(room.ownerUserId);
+    admins.delete(newUserId);
+    const version = room.version + 1;
+    // Compare-and-swap in SQLite before changing any live privileges or returning the new code.
+    if (!db.recoverOwner(room.id, oldHash, newHash, newUserId, admins, version)) throw invalid();
+    room.ownerUserId = newUserId;
+    room.adminUserIds = admins;
+    room.version = version;
+    this.refreshMemberRoles(room);
+    return { room, recoveryCode };
   }
 
   getRoom(roomId) {
@@ -190,13 +358,21 @@ class RoomManager {
   getMemberRole(room, socketId) {
     const member = room.members.get(socketId);
     if (!member) return 'none';
-    if (member.userId === room.ownerUserId || member.socketId === room.ownerSocketId) {
+    if (member.userId === room.ownerUserId) {
       return 'owner';
     }
-    if (room.adminUserIds.has(member.userId) || room.adminUserIds.has(member.socketId)) {
+    if (room.adminUserIds.has(member.userId)) {
       return 'admin';
     }
     return 'member';
+  }
+
+  refreshMemberRoles(room) {
+    room.ownerSocketId = null;
+    for (const member of room.members.values()) {
+      member.role = this.getMemberRole(room, member.socketId);
+      if (member.role === 'owner' && !room.ownerSocketId) room.ownerSocketId = member.socketId;
+    }
   }
 
   canControlPlayback(room, socketId) {
@@ -213,9 +389,10 @@ class RoomManager {
     for (const [id, room] of this.rooms.entries()) {
       if (room.isVisible === false) continue;
 
-      const currentSong = room.currentIndex >= 0 && room.currentIndex < room.playlist.length
+      const rawSong = room.currentIndex >= 0 && room.currentIndex < room.playlist.length
         ? room.playlist[room.currentIndex]
         : null;
+      const currentSong = rawSong ? this.hydrateSong(room, rawSong) : null;
       list.push({
         id: room.id,
         name: room.name,
@@ -272,33 +449,20 @@ class RoomManager {
     }
 
     room.lastJoinedAt = Date.now();
-    let role = 'member';
+    const firstMember = room.members.size === 0;
+    if (firstMember && !room.ownerUserId && this.newRooms.has(room)) room.ownerUserId = actualUserId;
+    const member = { socketId, userId: actualUserId, username: username || `听友_${socketId.slice(0, 4)}` };
+    // Register before any await, so disconnect and concurrent joins see this membership.
+    room.members.set(socketId, member);
+    this.refreshMemberRoles(room);
 
-    // 清理同一用户在房间内的旧连接（例如同一浏览器刷新、重连或多标签）
-    for (const [oldSocketId, m] of room.members.entries()) {
-      if (m.userId === actualUserId && oldSocketId !== socketId) {
-        room.members.delete(oldSocketId);
-      }
-    }
-
-    if (room.members.size === 0) {
-      if (room.ownerUserId && room.ownerUserId === actualUserId) {
-        role = 'owner';
-        room.ownerSocketId = socketId;
-      } else if (!room.ownerUserId) {
-        role = 'owner';
-        room.ownerUserId = actualUserId;
-        room.ownerSocketId = socketId;
-      } else {
-        if (room.adminUserIds.has(actualUserId)) role = 'admin';
-        else role = 'member';
-      }
-
+    if (firstMember) {
       // 普通房间全员离线后重新进人，恢复之前保存的歌曲与秒数并刷新直链
       if (room.savedState) {
         console.log(`[RoomManager] Restoring room ${room.id} saved state: songId=${room.savedState.songId}, seconds=${room.savedState.currentSeconds}`);
         const savedSongId = room.savedState.songId;
         const savedSeconds = room.savedState.currentSeconds || 0;
+        room.savedState = null;
 
         if (savedSongId && room.playlist.length > 0) {
           const songIndex = room.playlist.findIndex(s => s.id == savedSongId);
@@ -310,37 +474,30 @@ class RoomManager {
             room.version++;
             room.lastUpdateTimestamp = Date.now();
 
+            const restoreVersion = room.version;
+            const song = room.playlist[songIndex];
             try {
-              const freshUrlResult = await neteaseService.getSongUrl(savedSongId, room.bitrate);
-              room.playlist[songIndex].url = freshUrlResult.url;
-              room.playlist[songIndex].streamUrl = `/api/stream?id=${savedSongId}`;
+              const freshUrlResult = await this.resolveSongAudio(room, song);
+              if (this.rooms.get(room.id) === room && room.version === restoreVersion && room.playlist[room.currentIndex] === song) {
+                song.url = freshUrlResult.url || null;
+                if (!song.url) room.isPlaying = false;
+              }
             } catch (err) {
               console.warn('[RoomManager] Failed to fetch fresh song url on restore:', err.message);
             }
           }
         }
-        room.savedState = null;
       } else if (room.playlist.length > 0 && room.currentIndex >= 0 && !room.isPlaying) {
         // 重启或首位成员重入激活
         room.anchorTimestamp = Date.now();
         room.isPlaying = true;
         room.version++;
       }
-    } else {
-      if (actualUserId === room.ownerUserId) {
-        role = 'owner';
-        room.ownerSocketId = socketId;
-      } else if (room.adminUserIds.has(actualUserId)) {
-        role = 'admin';
-      }
     }
 
-    room.members.set(socketId, {
-      socketId,
-      userId: actualUserId,
-      username: username || `听友_${socketId.slice(0, 4)}`,
-      role
-    });
+    if (this.rooms.get(room.id) !== room || room.members.get(socketId) !== member) {
+      throw new Error('加入已取消');
+    }
 
     if (!room.isTemporary) {
       this.savePersistentRooms();
@@ -354,6 +511,7 @@ class RoomManager {
       if (room.members.has(socketId)) {
         const member = room.members.get(socketId);
         room.members.delete(socketId);
+        this.refreshMemberRoles(room);
         console.log(`[RoomManager] User ${member.username} (${member.role}) left room ${roomId}. Remaining: ${room.members.size}`);
 
         if (room.members.size === 0) {
@@ -398,8 +556,8 @@ class RoomManager {
     if (!targetMember) throw new Error('目标成员不存在或已离线');
     if (targetMember.role === 'owner') throw new Error('不能将房主设置为管理员');
 
-    targetMember.role = 'admin';
     room.adminUserIds.add(targetMember.userId);
+    this.refreshMemberRoles(room);
     room.version++;
     if (!room.isTemporary) this.savePersistentRooms();
     return { room, targetMember };
@@ -415,9 +573,9 @@ class RoomManager {
     const targetMember = room.members.get(targetSocketId);
     if (!targetMember) throw new Error('目标成员不存在或已离线');
 
-    targetMember.role = 'member';
-    if (targetMember.userId) room.adminUserIds.delete(targetMember.userId);
-    room.adminUserIds.delete(targetSocketId);
+    if (targetMember.role === 'owner') throw new Error('不能取消房主权限');
+    room.adminUserIds.delete(targetMember.userId);
+    this.refreshMemberRoles(room);
     room.version++;
     if (!room.isTemporary) this.savePersistentRooms();
     return { room, targetMember };
@@ -433,16 +591,26 @@ class RoomManager {
     if (settings.bitrate) {
       const newBitrate = parseInt(settings.bitrate);
       if ([128000, 320000, 999000].includes(newBitrate)) {
-        room.bitrate = newBitrate;
-        if (room.currentIndex >= 0 && room.playlist[room.currentIndex]) {
-          const currentSong = room.playlist[room.currentIndex];
+        const currentSong = room.playlist[room.currentIndex];
+        if (currentSong) {
+          const member = room.members.get(callerSocketId);
+          let freshUrl;
           try {
-            const freshUrl = await neteaseService.getSongUrl(currentSong.id, room.bitrate);
-            currentSong.url = freshUrl.url;
+            freshUrl = await neteaseService.getSongUrl(currentSong.id, newBitrate);
           } catch (e) {
             console.warn('[RoomManager] Failed to refresh song with new bitrate:', e.message);
           }
+          // Recovery or disconnect may revoke this caller while the lookup is pending.
+          if (this.rooms.get(room.id) !== room || room.members.get(callerSocketId) !== member || !this.isOwner(room, callerSocketId)) {
+            throw new Error('权限不足：只有房主可以修改房间专属设置');
+          }
+          if (!freshUrl?.url) throw new Error(freshUrl?.message || '当前下载来源无法解析歌曲');
+          if (room.playlist[room.currentIndex] === currentSong) {
+            currentSong.url = freshUrl.url;
+            currentSong.streamUrl = `/api/stream?id=${currentSong.id}&br=${newBitrate}`;
+          }
         }
+        room.bitrate = newBitrate;
       }
     }
 
@@ -461,13 +629,13 @@ class RoomManager {
 
   getRoomState(room) {
     if (!room) return null;
-    const currentSong = room.currentIndex >= 0 && room.currentIndex < room.playlist.length
-      ? room.playlist[room.currentIndex]
+    const playlist = room.playlist.map(item => this.hydrateSong(room, item));
+    const currentSong = room.currentIndex >= 0 && room.currentIndex < playlist.length
+      ? playlist[room.currentIndex]
       : null;
 
     const membersList = Array.from(room.members.values()).map(m => ({
       socketId: m.socketId,
-      userId: m.userId,
       username: m.username,
       role: this.getMemberRole(room, m.socketId)
     }));
@@ -481,11 +649,10 @@ class RoomManager {
       isVisible: room.isVisible,
       bitrate: room.bitrate,
       hasPassword: room.hasPassword,
-      ownerUserId: room.ownerUserId,
       ownerSocketId: room.ownerSocketId,
       memberCount: room.members.size,
       members: membersList,
-      playlist: room.playlist,
+      playlist,
       currentIndex: room.currentIndex,
       currentSong,
       currentSeconds: curSec,
@@ -498,38 +665,49 @@ class RoomManager {
     };
   }
 
-  async addSong(roomId, songData, username = '房内听友') {
+  async addSong(roomId, songData, username = '房内听友', callerSocketId) {
     const room = this.getRoom(roomId);
     if (!room) throw new Error('房间不存在');
-
-    const maxLen = configService.getRawConfig().room?.maxPlaylistLength || 100;
-    if (room.playlist.length >= maxLen) {
-      throw new Error(`歌单已达到最大上限（${maxLen}首）`);
-    }
+    const member = room.members.get(callerSocketId);
+    const checkCanAdd = () => {
+      if (this.rooms.get(room.id) !== room) throw new Error('房间不存在');
+      if (callerSocketId !== undefined && (!member || room.members.get(callerSocketId) !== member)) {
+        throw new Error('权限不足：请先加入房间');
+      }
+      const maxLen = configService.getRawConfig().room?.maxPlaylistLength || 100;
+      if (room.playlist.length >= maxLen) throw new Error(`歌单已达到最大上限（${maxLen}首）`);
+    };
+    checkCanAdd();
 
     const targetBitrate = room.bitrate || 320000;
-    const urlResult = await neteaseService.getSongUrl(songData.id, targetBitrate);
-
-    const songItem = {
-      uid: `${songData.id}_${Date.now()}_${Math.random().toString(36).substr(2, 5)}`,
+    // 先登记元数据到全局缓存，再解析直链（命中缓存时不会再请求上游）。
+    songStore.upsert({
       id: songData.id,
       name: songData.name,
       artists: songData.artists,
       album: songData.album,
       cover: songData.cover,
-      duration: songData.duration || 180,
-      url: urlResult.url,
-      streamUrl: `/api/stream?id=${songData.id}`,
-      isFallback: !!urlResult.isFallback,
-      isMatched: !!urlResult.isMatched,
+      duration: Number.isFinite(songData.duration) && songData.duration > 0 ? songData.duration : 0
+    });
+    const urlResult = await this.resolveSongAudio(room, { uid: '', id: String(songData.id) });
+    if (!urlResult?.url) throw new Error(urlResult?.message || '当前下载来源无法解析歌曲');
+    if (Number(urlResult.duration) > 0) {
+      songStore.upsert({ id: songData.id, duration: Number(urlResult.duration) });
+    }
+
+    // 歌单只保存歌曲 ID 引用；名称、封面、直链由全局缓存按 ID 水合。
+    const songItem = {
+      uid: `${songData.id}_${Date.now()}_${Math.random().toString(36).substr(2, 5)}`,
+      id: String(songData.id),
       addedBy: username,
       addedAt: Date.now()
     };
 
+    checkCanAdd();
     room.playlist.push(songItem);
     room.version++;
 
-    if (room.currentIndex === -1 || !room.isPlaying) {
+    if (room.currentIndex === -1) {
       room.currentIndex = room.playlist.length - 1;
       room.anchorSeconds = 0;
       room.anchorTimestamp = Date.now();
@@ -538,7 +716,67 @@ class RoomManager {
     }
 
     if (!room.isTemporary) this.savePersistentRooms();
-    return { room, songItem };
+    // 回给调用方（socket 确认）的是水合后的完整条目，歌单里仍只保存引用。
+    return { room, songItem: this.hydrateSong(room, songItem) };
+  }
+
+  // 批量导入不逐首解析直链：几十首串行请求上游会拖慢、限流。
+  // 歌单里非当前曲目的 url 保持 null，真正切到该曲时由 resolveSongAndAdvance 解析。
+  async addSongs(roomId, songs, username = '房内听友', callerSocketId) {
+    const room = this.getRoom(roomId);
+    if (!room) throw new Error('房间不存在');
+    const member = room.members.get(callerSocketId);
+    const checkCanAdd = () => {
+      if (this.rooms.get(room.id) !== room) throw new Error('房间不存在');
+      if (callerSocketId !== undefined && (!member || room.members.get(callerSocketId) !== member)) {
+        throw new Error('权限不足：请先加入房间');
+      }
+    };
+    checkCanAdd();
+    if (!Array.isArray(songs) || songs.length === 0) throw new Error('没有可导入的歌曲');
+    if (songs.length > 500) throw new Error('单次最多导入 500 首歌曲');
+
+    const maxLen = configService.getRawConfig().room?.maxPlaylistLength || 100;
+    if (room.playlist.length >= maxLen) throw new Error(`歌单已达到最大上限（${maxLen}首）`);
+    // 保持上游顺序；重复歌曲允许保留（现场版、不同音源常重复导入）。
+    const candidates = songs.filter(song => song && /^[1-9]\d*$/.test(String(song.id)));
+    if (candidates.length === 0) throw new Error('没有可导入的歌曲');
+    const allowed = Math.max(0, maxLen - room.playlist.length);
+    const added = [];
+    for (const song of candidates.slice(0, allowed)) {
+      songStore.upsert({
+        id: song.id,
+        name: song.name,
+        artists: song.artists,
+        album: song.album,
+        cover: song.cover,
+        duration: song.duration
+      });
+      added.push({
+        uid: `${song.id}_${Date.now()}_${Math.random().toString(36).substr(2, 5)}`,
+        id: String(song.id),
+        addedBy: username,
+        addedAt: Date.now(),
+        ...(Number.isFinite(song.duration) && song.duration > 0 ? { duration: Math.round(song.duration) } : {})
+      });
+    }
+
+    checkCanAdd();
+    room.playlist.push(...added);
+    room.version++;
+    room.lastUpdateTimestamp = Date.now();
+
+    // 空房间导入后直接以第一首作为当前曲目，并立即解析可播放直链。
+    if (room.currentIndex === -1 && added.length > 0) {
+      room.currentIndex = room.playlist.length - added.length;
+      room.anchorSeconds = 0;
+      room.anchorTimestamp = Date.now();
+      room.isPlaying = true;
+      await this.resolveSongAndAdvance(room, room.currentIndex);
+    }
+
+    if (!room.isTemporary) this.savePersistentRooms();
+    return { room, added: added.length, skipped: candidates.length - added.length };
   }
 
   reorderPlaylist(roomId, fromIndex, toIndex, callerSocketId) {
@@ -577,7 +815,9 @@ class RoomManager {
     if (index === -1) return room;
 
     const isCurrentPlaying = index === room.currentIndex;
+    const removed = room.playlist[index];
     room.playlist.splice(index, 1);
+    if (room.prefetch?.songUid === removed.uid) room.prefetch = null;
     room.version++;
 
     if (room.playlist.length === 0) {
@@ -601,6 +841,41 @@ class RoomManager {
   }
 
   /**
+   * 直链过期自愈：任一成员上报后重新解析，把新直链广播给房间内所有成员。
+   * 同一首歌的并发/短时重复上报合并为一次上游请求，避免一次断流打爆解析额度。
+   */
+  async refreshSongUrl(roomId, songUid, callerSocketId) {
+    const room = this.getRoom(roomId);
+    if (!room) throw new Error('房间不存在');
+    if (!room.members.has(callerSocketId)) throw new Error('权限不足：请先加入房间');
+    const song = room.playlist.find(item => item.uid === songUid);
+    if (!song) throw new Error('歌曲不在当前歌单中');
+
+    const now = Date.now();
+    if (!room.urlRefreshAt) room.urlRefreshAt = new Map();
+    if (now - (room.urlRefreshAt.get(song.id) || 0) < 5000) return { refreshed: false };
+    room.urlRefreshAt.set(song.id, now);
+
+    const result = await this.resolveSongAudio(room, song, { force: true });
+    if (!result?.url) throw new Error(result?.message || '当前下载来源无法解析歌曲');
+    if (this.rooms.get(room.id) !== room || !room.playlist.includes(song)) {
+      throw new Error('歌曲已不在当前歌单中');
+    }
+
+    if (room.prefetch?.songUid === song.uid) room.prefetch = null;
+    song.url = result.url;
+    if (Number(result.duration) > 0) songStore.upsert({ id: song.id, duration: Number(result.duration) });
+    if (!room.isTemporary) this.savePersistentRooms();
+
+    // 不递增 version：播放锚点未变，客户端只需替换音频源。
+    this.io?.to(`room:${room.id}`).emit('song_url_refreshed', {
+      songUid: song.uid, songId: song.id, url: song.url,
+      streamUrl: `/api/stream?id=${song.id}&br=${room.bitrate}`
+    });
+    return { refreshed: true, url: song.url };
+  }
+
+  /**
    * 异步切歌核心方法（带版本号竞态控制）
    */
   async resolveSongAndAdvance(room, targetIndex) {
@@ -616,24 +891,33 @@ class RoomManager {
     const targetSong = room.playlist[targetIndex];
 
     try {
-      const freshUrl = await neteaseService.getSongUrl(targetSong.id, room.bitrate);
+      const freshUrl = await this.resolveSongAudio(room, targetSong);
+      if (room.prefetch?.songUid === targetSong.uid) room.prefetch = null;
       // 竞态防御：若期间有更新的切歌或操作发生，放弃当前较旧请求响应
       if (room.version !== opVersion) {
         console.log(`[RoomManager] Stale advance discarded for room ${room.id} (op: ${opVersion}, cur: ${room.version})`);
         return;
       }
+      if (!freshUrl?.url) throw new Error(freshUrl?.message || '当前下载来源无法解析歌曲');
       targetSong.url = freshUrl.url;
-      targetSong.isFallback = !!freshUrl.isFallback;
-      targetSong.isMatched = !!freshUrl.isMatched;
+      if (Number(freshUrl.duration) > 0) songStore.upsert({ id: targetSong.id, duration: Number(freshUrl.duration) });
+      if (!room.isTemporary) this.savePersistentRooms();
     } catch (e) {
-      console.warn(`[RoomManager] Failed to fetch song URL on advance:`, e.message);
+      if (room.version !== opVersion) return;
+      room.isPlaying = false;
+      targetSong.url = null;
+      if (this.io) {
+        this.io.to(`room:${room.id}`).emit('room_state', this.getRoomState(room));
+        this.io.to(`room:${room.id}`).emit('error_message', { message: '无法从所选下载来源获取直链，已暂停播放' });
+      }
+      return;
     }
 
     if (this.io) {
       this.io.to(`room:${room.id}`).emit('room_state', this.getRoomState(room));
       this.io.to(`room:${room.id}`).emit('song_changed', {
         currentIndex: room.currentIndex,
-        currentSong: room.playlist[room.currentIndex],
+        currentSong: this.hydrateSong(room, room.playlist[room.currentIndex]),
         version: room.version
       });
     }
@@ -676,6 +960,23 @@ class RoomManager {
     return room;
   }
 
+  // Some search providers omit duration. Learn it once from the controller's
+  // loaded media metadata, never replacing a known duration or a different track.
+  reportDuration(roomId, songUid, seconds, socketId) {
+    const room = this.getRoom(roomId);
+    if (!room?.members.has(socketId)) return;
+    // In an ownerless listening session the first online listener may supply
+    // missing metadata only (no playback-control permission is granted).
+    if (!this.canControlPlayback(room, socketId) && (room.members.keys().next().value !== socketId ||
+        [...room.members.keys()].some(id => this.canControlPlayback(room, id)))) return;
+    const song = room.playlist[room.currentIndex];
+    if (!song || song.uid !== songUid || this.getSongDuration(song) > 0 ||
+        !Number.isFinite(seconds) || seconds <= 0 || seconds > 86400) return;
+    songStore.upsert({ id: song.id, duration: Math.round(seconds) });
+    if (!room.isTemporary) this.savePersistentRooms();
+    this.io?.to(`room:${room.id}`).emit('room_state', this.getRoomState(room));
+  }
+
   seekPlayback(roomId, seconds, callerSocketId) {
     const room = this.getRoom(roomId);
     if (!room) throw new Error('房间不存在');
@@ -684,7 +985,7 @@ class RoomManager {
     }
 
     const currentSong = room.playlist[room.currentIndex];
-    const maxDuration = currentSong ? currentSong.duration : 0;
+    const maxDuration = currentSong ? this.getSongDuration(currentSong) : 0;
     const targetSec = Math.max(0, Math.min(seconds, maxDuration));
 
     room.anchorSeconds = targetSec;
@@ -782,6 +1083,7 @@ class RoomManager {
     const room = this.getRoom(roomId);
     if (!room) return null;
     room.playlist = [];
+    room.prefetch = null;
     room.currentIndex = -1;
     room.anchorSeconds = 0;
     room.anchorTimestamp = Date.now();
@@ -809,6 +1111,11 @@ class RoomManager {
       // 每 15 秒发送一次低频校准信号 (Low-frequency calibration)
       const isCalibrationTick = this.clockTick % 15 === 0;
 
+      // 每小时清理 7 天未更新的直链缓存
+      if (this.clockTick % URL_PRUNE_INTERVAL_TICKS === 0) {
+        songStore.prune();
+      }
+
       for (const [roomId, room] of this.rooms.entries()) {
         if (!room.isPlaying || room.currentIndex === -1 || room.playlist.length === 0) {
           continue;
@@ -818,9 +1125,10 @@ class RoomManager {
         if (!currentSong) continue;
 
         const curSeconds = this.getCurrentPlaybackSeconds(room);
+        const duration = this.getSongDuration(currentSong);
 
         // 自然播放结束检测
-        if (curSeconds >= currentSong.duration) {
+        if (duration > 0 && curSeconds >= duration) {
           if (room.playlist.length > 1) {
             const nextIndex = (room.currentIndex + 1) % room.playlist.length;
             this.resolveSongAndAdvance(room, nextIndex);
@@ -829,6 +1137,7 @@ class RoomManager {
             room.anchorSeconds = 0;
             room.anchorTimestamp = Date.now();
             room.version++;
+            room.prefetch = null;
             if (this.io) {
               this.io.to(`room:${roomId}`).emit('playback_sync', {
                 songUid: currentSong.uid,
@@ -836,7 +1145,7 @@ class RoomManager {
                 currentSeconds: 0,
                 anchorSeconds: 0,
                 anchorTimestamp: room.anchorTimestamp,
-                duration: currentSong.duration,
+                duration,
                 isPlaying: room.isPlaying,
                 version: room.version,
                 timestamp: Date.now()
@@ -851,11 +1160,17 @@ class RoomManager {
             currentSeconds: Math.floor(curSeconds),
             anchorSeconds: room.anchorSeconds,
             anchorTimestamp: room.anchorTimestamp,
-            duration: currentSong.duration,
+            duration,
             isPlaying: room.isPlaying,
             version: room.version,
             timestamp: Date.now()
           });
+        }
+
+        // 距播完不足 15 秒时提前解析下一首直链，交给客户端预缓冲。
+        if (duration > 0 && room.playlist.length > 1 &&
+            duration - curSeconds <= PREFETCH_LEAD_SECONDS) {
+          this.prefetchNextSong(room, (room.currentIndex + 1) % room.playlist.length);
         }
       }
     }, 1000);

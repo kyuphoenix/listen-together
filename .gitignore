@@ -5,3 +5,9 @@ Thumbs.db
 data/*.db
 data/*.db-wal
 data/*.db-shm
+# Private cookie sidecar and its atomic-write staging file (including custom CONFIG_PATH).
+*.cookie
+*.cookie.*.tmp
+# Private Chksz API key and atomic-write staging files (including custom CONFIG_PATH).
+*.chksz-key
+*.chksz-key.*.tmp

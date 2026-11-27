@@ -14,9 +14,13 @@ const setupRoomSocketHandlers = require('./sockets/roomSocketHandler');
 const app = express();
 const server = http.createServer(app);
 const io = new Server(server, {
-  cors: {
-    origin: '*',
-    methods: ['GET', 'POST']
+  // Browser clients must originate from this host. Non-browser clients still
+  // need a valid guest cookie in the Socket.IO authentication middleware.
+  allowRequest(req, done) {
+    const origin = req.headers.origin;
+    if (!origin) return done(null, true);
+    try { done(null, new URL(origin).host === req.headers.host); }
+    catch { done(null, false); }
   }
 });
 
@@ -24,12 +28,18 @@ const PORT = process.env.PORT || 3000;
 
 // 中间件与静态文件
 app.use(express.json());
+// Parser errors may quote part of a malformed request (including credentials).
+app.use((err, _req, res, next) => {
+  if (err.type === 'entity.parse.failed') return res.status(400).json({ success: false, message: '请求体不是有效的 JSON' });
+  next(err);
+});
 app.use(express.static(path.join(__dirname, 'public')));
 
 // 关联 Socket.IO 实例至 RoomManager
 roomManager.setIo(io);
 
 // 注册路由模块
+require('./routes/guestRoutes')(app, io, roomManager);
 app.use('/api/admin', adminRoutes);
 app.use('/api', apiRoutes);
 

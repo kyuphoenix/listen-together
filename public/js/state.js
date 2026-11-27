@@ -2,24 +2,20 @@
  * 全局状态与 DOM 元素索引
  */
 
-import { getBrowserFingerprint } from './fingerprint.js';
-
-// 获取基于浏览器硬件与渲染环境特征生成的稳定指纹
-const fp = getBrowserFingerprint();
-
 export const state = {
   socket: null,
   currentRoomId: null,
   roomState: null,
-  fingerprint: fp,
-  userId: fp.id,
-  username: localStorage.getItem('listen_username') || fp.defaultUsername,
+  username: '',
   myRole: 'member', // 'owner' | 'admin' | 'member'
   audioUnlocked: false,
   isSeekingLocally: false,
   pendingSeekTime: 0,
   lastSeekTimestamp: 0,
   usingStreamProxy: false,
+  failedUrls: new Set(), // 本地已失效的直链（`songUid|url`），用于上报去重与刷新换源
+  refreshAttempts: new Map(), // 每首歌最多自动刷新几次直链，避免上游持续异常时无限重试
+  prefetch: null, // { uid, audio } 下一首的预缓冲句柄
   anchorSeconds: 0,
   anchorTimestamp: 0,
   roomVersion: 0,
@@ -31,16 +27,19 @@ export const elements = {
   brandLogo: document.getElementById('brandLogo'),
   cfgAdminPath: document.getElementById('cfgAdminPath'),
   userProfileArea: document.getElementById('userProfileArea'),
-  headerAvatar: document.getElementById('headerAvatar'),
   headerUsername: document.getElementById('headerUsername'),
-  headerFpBadge: document.getElementById('headerFpBadge'),
+  guestNickname: document.getElementById('guestNickname'),
+  nicknameDialog: document.getElementById('nicknameDialog'),
+  nicknameForm: document.getElementById('nicknameForm'),
+  nicknameError: document.getElementById('nicknameError'),
+  saveNicknameBtn: document.getElementById('saveNicknameBtn'),
+  cancelNicknameBtn: document.getElementById('cancelNicknameBtn'),
   leaveRoomBtn: document.getElementById('leaveRoomBtn'),
   toastContainer: document.getElementById('toastContainer'),
 
   // 大厅视图
   lobbyView: document.getElementById('lobbyView'),
   createRoomName: document.getElementById('createRoomName'),
-  createNickname: document.getElementById('createNickname'),
   createRoomType: document.getElementById('createRoomType'),
   createRoomVisible: document.getElementById('createRoomVisible'),
   createRoomBitrate: document.getElementById('createRoomBitrate'),
@@ -49,12 +48,18 @@ export const elements = {
   createRoomPassword: document.getElementById('createRoomPassword'),
   createRoomBtn: document.getElementById('createRoomBtn'),
   joinRoomId: document.getElementById('joinRoomId'),
-  joinNickname: document.getElementById('joinNickname'),
+  recoverCode: document.getElementById('recoverCode'),
+  recoverRoomBtn: document.getElementById('recoverRoomBtn'),
+  recoveryDialog: document.getElementById('recoveryDialog'),
+  recoveryRoomLabel: document.getElementById('recoveryRoomLabel'),
+  privateRecoveryCode: document.getElementById('privateRecoveryCode'),
+  copyRecoveryBtn: document.getElementById('copyRecoveryBtn'),
+  closeRecoveryBtn: document.getElementById('closeRecoveryBtn'),
+  showRecoveryBtn: document.getElementById('showRecoveryBtn'),
   joinRoomPassword: document.getElementById('joinRoomPassword'),
   joinRoomBtn: document.getElementById('joinRoomBtn'),
   refreshRoomsBtn: document.getElementById('refreshRoomsBtn'),
   roomsList: document.getElementById('roomsList'),
-  myRoomsList: document.getElementById('myRoomsList'),
   myCreatedRoomsSection: document.getElementById('myCreatedRoomsSection'),
   myCreatedRoomsList: document.getElementById('myCreatedRoomsList'),
   myJoinedRoomsSection: document.getElementById('myJoinedRoomsSection'),
@@ -108,6 +113,28 @@ export const elements = {
   playlistHintText: document.getElementById('playlistHintText'),
   playlistContainer: document.getElementById('playlistContainer'),
   emptySearchPromptBtn: document.getElementById('emptySearchPromptBtn'),
+  importPlaylistBtn: document.getElementById('importPlaylistBtn'),
+  importAlbumBtn: document.getElementById('importAlbumBtn'),
+  importSongBtn: document.getElementById('importSongBtn'),
+
+  // 歌单 / 专辑导入弹窗
+  importDialog: document.getElementById('importDialog'),
+  importDialogTitle: document.getElementById('importDialogTitle'),
+  importDialogDesc: document.getElementById('importDialogDesc'),
+  importInput: document.getElementById('importInput'),
+  importParseBtn: document.getElementById('importParseBtn'),
+  importError: document.getElementById('importError'),
+  importPreview: document.getElementById('importPreview'),
+  importCover: document.getElementById('importCover'),
+  importName: document.getElementById('importName'),
+  importMeta: document.getElementById('importMeta'),
+  importSelectRow: document.getElementById('importSelectRow'),
+  importSelectAll: document.getElementById('importSelectAll'),
+  importSelectedCount: document.getElementById('importSelectedCount'),
+  importTracks: document.getElementById('importTracks'),
+  importAddBtn: document.getElementById('importAddBtn'),
+  importCancelBtn: document.getElementById('importCancelBtn'),
+  importCloseBtn: document.getElementById('importCloseBtn'),
 
   // 搜索相关
   searchInput: document.getElementById('searchInput'),
@@ -144,9 +171,21 @@ export const elements = {
   adminDashboardBox: document.getElementById('adminDashboardBox'),
   adminStatusPills: document.getElementById('adminStatusPills'),
   adminLogoutBtn: document.getElementById('adminLogoutBtn'),
+  cfgSearchProvider: document.getElementById('cfgSearchProvider'),
+  cfgDownloadProvider: document.getElementById('cfgDownloadProvider'),
+  cfgEnhancedSection: document.getElementById('cfgEnhancedSection'),
+  cfgUnblockGroup: document.getElementById('cfgUnblockGroup'),
+  cfgChkszSection: document.getElementById('cfgChkszSection'),
+  cfgChkszBaseUrl: document.getElementById('cfgChkszBaseUrl'),
+  cfgChkszApiKey: document.getElementById('cfgChkszApiKey'),
+  cfgChkszApiKeyStatus: document.getElementById('cfgChkszApiKeyStatus'),
+  cfgClearChkszGroup: document.getElementById('cfgClearChkszGroup'),
+  cfgClearChkszApiKey: document.getElementById('cfgClearChkszApiKey'),
   cfgPreferBitrate: document.getElementById('cfgPreferBitrate'),
   cfgEnableUnblock: document.getElementById('cfgEnableUnblock'),
   cfgCookie: document.getElementById('cfgCookie'),
+  cfgCookieStatus: document.getElementById('cfgCookieStatus'),
+  cfgClearCookie: document.getElementById('cfgClearCookie'),
   cfgCustomApi: document.getElementById('cfgCustomApi'),
   cfgDefaultRoomName: document.getElementById('cfgDefaultRoomName'),
   cfgMaxPlaylist: document.getElementById('cfgMaxPlaylist'),

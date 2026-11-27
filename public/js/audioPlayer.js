@@ -10,6 +10,94 @@
 import { state, elements } from './state.js';
 import { formatTime, showToast } from './utils.js';
 
+export function reportMissingDuration() {
+  const room = state.roomState, song = room?.currentSong, audio = elements.audioPlayer;
+  if (!song || song.duration || audio.dataset.uid !== song.uid || audio.readyState < 1 ||
+      !Number.isFinite(audio.duration) || audio.duration <= 0) return;
+  const controllers = room.members.filter(m => m.role === 'owner' || m.role === 'admin');
+  const eligible = controllers.length ? controllers : room.members.slice(0, 1);
+  if (eligible.some(m => m.socketId === state.socket.id)) {
+    state.socket.emit('report_duration', { songUid: song.uid, duration: audio.duration });
+  }
+}
+
+// 直链失效上报：每个失效直链只报一次；同一首歌最多自动刷新 3 次，
+// 若上游持续返回不可用地址就留在代理通道，不再无限重试。
+const MAX_URL_REFRESH_PER_SONG = 3;
+
+function reportBrokenUrl(song, failedUrl) {
+  if (!song || !failedUrl || !state.socket || !state.currentRoomId) return;
+  const key = `${song.uid}|${failedUrl}`;
+  if (state.failedUrls.has(key)) return;
+  state.failedUrls.add(key);
+  const attempts = state.refreshAttempts.get(song.uid) || 0;
+  if (attempts >= MAX_URL_REFRESH_PER_SONG) return;
+  state.refreshAttempts.set(song.uid, attempts + 1);
+  state.socket.emit('refresh_song_url', { roomId: state.currentRoomId, songUid: song.uid });
+}
+
+// 预缓冲下一首：服务端提前解析好直链后，这里用隐藏的 Audio 预先下载。
+// 真正切歌时仍由主播放器重新加载，但浏览器可从已建立的连接/缓存中更快起播。
+export function preloadNextSong() {
+  const room = state.roomState;
+  if (!room || !Array.isArray(room.playlist) || room.playlist.length < 2) return;
+  // 已切到该曲：上一轮为它建立的预缓冲已完成使命，释放掉先。
+  if (state.prefetch && state.prefetch.uid === room.currentSong?.uid) stopPrefetch();
+  const nextIndex = (Math.max(0, room.currentIndex) + 1) % room.playlist.length;
+  const next = room.playlist[nextIndex];
+  // 下一首暂时拿不到直链（还没预取到）或已切到该曲：释放过期预缓冲，避免一直占着上一条连接。
+  if (!next || !next.url || next.uid === room.currentSong?.uid) {
+    stopPrefetch();
+    return;
+  }
+  if (state.prefetch?.uid === next.uid) return;
+  stopPrefetch();
+  const audio = new Audio();
+  audio.preload = 'auto';
+  audio.src = next.url;
+  audio.load();
+  state.prefetch = { uid: next.uid, audio };
+}
+
+export function stopPrefetch() {
+  if (!state.prefetch) return;
+  try {
+    state.prefetch.audio.removeAttribute('src');
+    state.prefetch.audio.load();
+  } catch { /* ignore */ }
+  state.prefetch = null;
+}
+
+// 服务端预取结果：更新歌单内该曲地址，并按需触发预加载。
+export function applyPrefetchedSongUrl({ songUid, url } = {}) {
+  const room = state.roomState;
+  if (!room || !Array.isArray(room.playlist) || typeof url !== 'string' || !url) return;
+  const song = room.playlist.find(item => item.uid === songUid);
+  if (!song) return;
+  song.url = url;
+  preloadNextSong();
+}
+
+// 服务端重新解析后的直链：换源并从房间锚点继续播放。
+export function applyRefreshedSongUrl({ songUid, url } = {}) {
+  const room = state.roomState;
+  const song = room?.currentSong;
+  if (!song || song.uid !== songUid || typeof url !== 'string' || !url) return;
+  const previous = song.url;
+  song.url = url;
+  // 同一失效直链或本地已失败过这个地址：继续用代理通道，不来回重试。
+  if (state.failedUrls.has(`${song.uid}|${url}`) || (url === previous && !state.usingStreamProxy)) return;
+
+  const audio = elements.audioPlayer;
+  state.usingStreamProxy = false;
+  audio.src = url;
+  audio.load();
+  if (room.isPlaying) {
+    audio.play().catch(() => elements.autoplayBanner.classList.remove('hidden'));
+  }
+  showToast(`《${song.name}》播放链接已刷新`, 'info');
+}
+
 export function setupAudioPlayer() {
   const audio = elements.audioPlayer;
   audio.volume = parseFloat(elements.volumeSlider.value);
@@ -23,6 +111,7 @@ export function setupAudioPlayer() {
 
   // 2. 音频加载缓冲就绪：自动按房间锚点时间对齐起播位置（解决客户端加载耗时差异）
   const onMetadataLoaded = () => {
+    reportMissingDuration();
     if (state.roomState && state.roomState.isPlaying) {
       const elapsed = Math.max(0, (Date.now() - (state.anchorTimestamp || Date.now())) / 1000);
       const targetSeconds = (state.anchorSeconds || 0) + elapsed;
@@ -47,11 +136,18 @@ export function setupAudioPlayer() {
   audio.addEventListener('loadedmetadata', onMetadataLoaded);
   audio.addEventListener('canplay', onMetadataLoaded);
 
-  // 3. 直链防盗链/跨域/时效失效容灾降级：自动回退至后端 Partial Content 代理流
+  // 3. 直链防盗链/跨域/时效失效容灾降级：自动回退至后端 Partial Content 代理流，
+  //    同时把失效直链上报给服务端，由服务端重新解析后下发给房间内全体成员。
   audio.addEventListener('error', (e) => {
     console.warn('[Audio] Playback error encountered on src:', audio.src, audio.error);
     const currentSong = state.roomState?.currentSong;
-    if (currentSong && !state.usingStreamProxy) {
+    if (!currentSong) return;
+    const failedSrc = audio.currentSrc || audio.src || '';
+    const failedDirectUrl = !state.usingStreamProxy && currentSong.url && failedSrc === currentSong.url
+      ? currentSong.url : '';
+    if (failedDirectUrl) reportBrokenUrl(currentSong, failedDirectUrl);
+
+    if (!state.usingStreamProxy) {
       console.log('[Audio] Direct stream failed or blocked, falling back to backend stream proxy for:', currentSong.name);
       state.usingStreamProxy = true;
       const proxyUrl = currentSong.streamUrl || `/api/stream?id=${currentSong.id}&bitrate=${state.roomState?.bitrate || 320000}`;
@@ -61,7 +157,7 @@ export function setupAudioPlayer() {
         audio.play().catch(() => elements.autoplayBanner.classList.remove('hidden'));
       }
       showToast('直链加载异常，已自动无缝切换至高可用代理通道', 'info');
-    } else if (currentSong && state.usingStreamProxy) {
+    } else {
       showToast(`《${currentSong.name}》直链与代理通道均不可用，建议切歌`, 'error');
     }
   });
@@ -86,8 +182,7 @@ export function setupAudioPlayer() {
 
     state.socket.emit('seek_playback', {
       roomId: state.currentRoomId,
-      seconds: targetSeconds,
-      username: state.username
+      seconds: targetSeconds
     });
 
     setTimeout(() => {
@@ -147,9 +242,10 @@ export function updateVinylAnimation(isPlaying) {
  * 接收低频校准与事件驱动的播放时钟同步信号
  */
 export function handlePlaybackSync(syncData) {
-  if (!state.roomState) return;
+  if (!state.roomState?.currentSong || syncData.songUid !== state.roomState.currentSong.uid ||
+      (syncData.roomId && syncData.roomId !== state.currentRoomId)) return;
 
-  const { songUid, songId, currentSeconds, anchorSeconds, anchorTimestamp, duration, isPlaying, version } = syncData;
+  const { songUid, currentSeconds, anchorSeconds, anchorTimestamp, duration, isPlaying, version } = syncData;
 
   // 异步竞态防御：版本号比当前本地已处理版本旧则丢弃
   if (version !== undefined && state.roomVersion !== undefined && version < state.roomVersion) {

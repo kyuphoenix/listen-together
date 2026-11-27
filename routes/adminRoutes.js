@@ -3,6 +3,7 @@ const os = require('os');
 const router = express.Router();
 const configService = require('../services/configService');
 const roomManager = require('../services/roomManager');
+const { ConfigValidationError } = require('../services/upstreamUrl');
 
 // 校验后台路径有效性
 router.post('/verify-path', (req, res) => {
@@ -57,6 +58,9 @@ router.post('/logout', (req, res) => {
   res.json({ success: true, message: '已注销' });
 });
 
+// Never cache authenticated configuration responses.
+router.use('/config', (_req, res, next) => { res.set('Cache-Control', 'no-store'); next(); });
+
 // 获取配置
 router.get('/config', adminAuthMiddleware, (req, res) => {
   res.json({ success: true, config: configService.getPublicConfig() });
@@ -64,8 +68,13 @@ router.get('/config', adminAuthMiddleware, (req, res) => {
 
 // 更新配置
 router.post('/config', adminAuthMiddleware, (req, res) => {
-  const updated = configService.updateConfig(req.body);
-  res.json({ success: true, message: '配置已更新保存', config: updated });
+  try {
+    const updated = configService.updateConfig(req.body);
+    res.json({ success: true, message: '配置已更新保存', config: updated });
+  } catch (err) {
+    if (err instanceof ConfigValidationError) return res.status(400).json({ success: false, message: err.message });
+    res.status(500).json({ success: false, message: '配置保存失败，请检查配置目录权限和磁盘空间。' });
+  }
 });
 
 // 修改密码
@@ -95,6 +104,7 @@ router.delete('/rooms/:id', adminAuthMiddleware, (req, res) => {
   if (roomManager.io) {
     roomManager.io.to(`room:${room.id}`).emit('system_notice', { message: '房间已被管理员解散' });
     roomManager.io.to(`room:${room.id}`).emit('room_dissolved');
+    roomManager.io.in(`room:${room.id}`).socketsLeave(`room:${room.id}`);
   }
   roomManager.dissolveRoom(room.id);
   if (roomManager.io) {

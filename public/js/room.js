@@ -3,25 +3,22 @@
  */
 
 import { state, elements } from './state.js';
-import { escapeHtml, showToast } from './utils.js';
-import { unlockAudio, updateProgressBar, updateVinylAnimation } from './audioPlayer.js';
+import { copyText, escapeHtml, showToast } from './utils.js';
+import { requireNickname } from './guest.js';
+import { forgetRecoveryCode, updateRecoveryButton } from './recovery.js';
+import { unlockAudio, updateProgressBar, updateVinylAnimation, reportMissingDuration, preloadNextSong, stopPrefetch } from './audioPlayer.js';
 import { renderPlaylist } from './playlist.js';
 import { saveJoinedRoom } from './localRooms.js';
 
 export function joinRoom(roomId, password) {
-  state.socket.emit('join_room', {
-    roomId,
-    username: state.username,
-    userId: state.userId,
-    password: password || undefined
-  });
+  requireNickname(() => state.socket.emit('join_room', { roomId, password: password || undefined }));
 }
 
 /**
  * 核心渲染：同步房间状态并应用权限视图规则
  */
 export function renderRoomState(room) {
-  if (!room) return;
+  if (!room || room.id !== state.currentRoomId || !state.socket.id) return;
 
   // 异步竞态防御：版本比本地新才更新
   if (room.version !== undefined) {
@@ -32,24 +29,21 @@ export function renderRoomState(room) {
     state.roomVersion = room.version;
   }
 
+  state.roomState = room;
   state.anchorSeconds = room.anchorSeconds !== undefined ? room.anchorSeconds : (room.currentSeconds || 0);
   state.anchorTimestamp = room.anchorTimestamp || room.timestamp || Date.now();
 
   // 解析并确定本地用户在当前房间的角色
-  const currentMember = room.members?.find(m => m.socketId === state.socket.id || m.userId === state.userId);
-  if (currentMember) {
-    state.myRole = currentMember.role;
-  } else if (room.ownerSocketId === state.socket.id || room.ownerUserId === state.userId) {
-    state.myRole = 'owner';
-  } else {
-    state.myRole = 'member';
-  }
+  const currentMember = room.members?.find(m => m.socketId === state.socket.id);
+  state.myRole = currentMember?.role || (room.ownerSocketId === state.socket.id ? 'owner' : 'member');
+  if (state.myRole !== 'owner') forgetRecoveryCode(room.id);
+  updateRecoveryButton();
 
   elements.roomTitle.textContent = room.name;
   elements.roomDisplayId.textContent = room.id;
   elements.memberCountLabel.textContent = room.memberCount || room.members?.length || 1;
 
-  // 将已加入房间及角色信息储存至用户浏览器本地（服务端默认不持久化普通用户信息）
+  // 将已加入房间及角色信息储存至用户浏览器本地（仅作为访问历史，不用作权限凭据）
   saveJoinedRoom({
     id: room.id,
     name: room.name,
@@ -124,6 +118,7 @@ export function renderRoomState(room) {
       console.log(`[Audio] Switching song to: ${currentSong.name}`);
       audio.dataset.uid = currentSong.uid;
       state.usingStreamProxy = false;
+      stopPrefetch();
       const elapsed = Math.max(0, (Date.now() - (state.anchorTimestamp || Date.now())) / 1000);
       state.pendingSeekTime = room.isPlaying
         ? Math.min((state.anchorSeconds || 0) + elapsed, currentSong.duration || Infinity)
@@ -141,6 +136,7 @@ export function renderRoomState(room) {
         });
       }
     } else {
+      reportMissingDuration(); // The eligible reporter may have changed after a member left.
       if (room.isPlaying && audio.paused && state.audioUnlocked) {
         audio.play().catch(() => elements.autoplayBanner.classList.remove('hidden'));
       } else if (!room.isPlaying && !audio.paused) {
@@ -167,6 +163,8 @@ export function renderRoomState(room) {
   }
 
   renderPlaylist(room.playlist, room.currentIndex, canControl);
+  // 服务端已提前解析下一首直链时，顺带预缓冲，缩短切歌空档。
+  preloadNextSong();
 
   // 若成员弹窗正在打开，同步重绘
   if (!elements.membersModal.classList.contains('hidden')) {
@@ -190,7 +188,7 @@ export function renderMembersModal() {
   const isCurrentOwner = state.myRole === 'owner';
 
   room.members.forEach(member => {
-    const isMe = member.socketId === state.socket.id || member.userId === state.userId;
+    const isMe = member.socketId === state.socket.id;
     const row = document.createElement('div');
     row.className = 'member-row';
 
@@ -240,16 +238,14 @@ export function setupRoomListeners() {
   // 复制房间号与邀请链接
   elements.roomIdBadge.addEventListener('click', () => {
     if (state.currentRoomId) {
-      navigator.clipboard.writeText(state.currentRoomId);
-      showToast(`已复制房间号: ${state.currentRoomId}`, 'success');
+      copyText(state.currentRoomId, '房间号');
     }
   });
 
   elements.copyInviteBtn.addEventListener('click', () => {
     if (state.currentRoomId) {
       const url = `${window.location.origin}/?room=${state.currentRoomId}`;
-      navigator.clipboard.writeText(url);
-      showToast('邀请链接已复制到剪贴板！', 'success');
+      copyText(url, '邀请链接');
     }
   });
 
@@ -340,8 +336,7 @@ export function setupRoomListeners() {
 
     state.socket.emit('toggle_playback', {
       roomId: state.currentRoomId,
-      isPlaying: targetState,
-      username: state.username
+      isPlaying: targetState
     });
   });
 
@@ -352,8 +347,7 @@ export function setupRoomListeners() {
     }
     state.socket.emit('skip_song', {
       roomId: state.currentRoomId,
-      direction: -1,
-      username: state.username
+      direction: -1
     });
   });
 
@@ -364,8 +358,7 @@ export function setupRoomListeners() {
     }
     state.socket.emit('skip_song', {
       roomId: state.currentRoomId,
-      direction: 1,
-      username: state.username
+      direction: 1
     });
   });
 

@@ -1,62 +1,74 @@
+const guests = require('../services/guestService');
 const neteaseService = require('../services/neteaseApi');
 
 /**
  * 房间实时 WebSocket 事件分发处理
  */
 function setupRoomSocketHandlers(io, roomManager) {
+  io.use((socket, next) => {
+    const guest = guests.fromCookie(socket.request.headers.cookie);
+    if (!guest) return next(new Error('匿名会话已失效，请刷新页面'));
+    socket.data.guest = guest;
+    next();
+  });
   io.on('connection', (socket) => {
-    console.log(`[Socket] User connected: ${socket.id}`);
-
-    // 加入房间
-    socket.on('join_room', async ({ roomId, username, userId, password }) => {
-      try {
-        await roomManager.addMember(roomId, socket.id, username, userId, password);
-        const room = roomManager.getRoom(roomId);
-
-        socket.join(`room:${room.id}`);
-        socket.emit('joined_room_success', { roomId: room.id });
-        io.to(`room:${room.id}`).emit('room_state', roomManager.getRoomState(room));
-        io.to(`room:${room.id}`).emit('system_notice', {
-          message: `${username || '新成员'} 加入了房间`
-        });
-        io.emit('rooms_updated', roomManager.listRooms());
-      } catch (err) {
-        if (err.code === 'NEED_PASSWORD' || err.code === 'WRONG_PASSWORD') {
-          socket.emit('password_required', {
-            message: err.message,
-            code: err.code,
-            roomId
-          });
-        } else {
-          socket.emit('error_message', {
-            message: err.message,
-            code: err.code || 'ERROR',
-            roomId
-          });
-        }
+    const guest = socket.data.guest;
+    socket.join(`guest:${guest.id}`);
+    socket.emit('guest_updated', { username: guest.username });
+    let entering = false;
+    socket.use(([event, data], next) => {
+      if (Date.now() >= guest.expiresAt) return socket.disconnect(true);
+      if (event !== 'leave_room' && (!data || typeof data !== 'object' || Array.isArray(data))) {
+        return socket.emit('error_message', { message: '请求格式错误' });
       }
+      next();
     });
 
-    // 创建房间
-    socket.on('create_room', async ({ roomName, username, userId, isTemporary, isVisible, bitrate, password }) => {
+    async function enter(create, data) {
+      if (!guest.username) return socket.emit('error_message', { code: 'NICKNAME_REQUIRED', message: '请先设置全局昵称' });
+      if (entering) return socket.emit('error_message', { message: '正在进入房间，请稍候' });
+      const current = roomManager.getRoom(socket.data.roomId);
+      if (current && (create || current.id !== String(data.roomId).toUpperCase())) {
+        return socket.emit('error_message', { message: '请先退出当前房间' });
+      }
+      entering = true;
+      let roomId = data.roomId;
       try {
-        const room = roomManager.createRoom(
-          roomName,
-          username,
-          { isTemporary, isVisible, bitrate, password },
-          socket.id,
-          userId
-        );
-
+        let recoveryCode;
+        if (create) {
+          const room = roomManager.createRoom(data.roomName, guest.username, {
+            isTemporary: data.isTemporary, isVisible: data.isVisible, bitrate: data.bitrate, password: data.password
+          }, socket.id, guest.id);
+          roomId = room.id;
+          try { recoveryCode = roomManager.issueRecoveryCode(room); }
+          catch (err) { roomManager.deleteRoom(roomId); throw err; }
+        }
+        const room = await roomManager.addMember(roomId, socket.id, guest.username, guest.id, data.password);
+        if (!socket.connected) {
+          roomManager.removeMember(socket.id);
+          return;
+        }
+        room.members.get(socket.id).username = guest.username;
+        socket.data.roomId = room.id;
         socket.join(`room:${room.id}`);
-        await roomManager.addMember(room.id, socket.id, username, userId, password);
-
-        socket.emit('created_room_success', { roomId: room.id });
+        socket.emit(create ? 'created_room_success' : 'joined_room_success', { roomId: room.id, recoveryCode });
         io.to(`room:${room.id}`).emit('room_state', roomManager.getRoomState(room));
+        if (!create) io.to(`room:${room.id}`).emit('system_notice', { message: `${guest.username} 加入了房间` });
         io.emit('rooms_updated', roomManager.listRooms());
       } catch (err) {
-        socket.emit('error_message', { message: err.message });
-      }
+        const event = ['NEED_PASSWORD', 'WRONG_PASSWORD'].includes(err.code) ? 'password_required' : 'error_message';
+        socket.emit(event, { message: err.message, code: err.code || 'ERROR', roomId });
+      } finally { entering = false; }
+    }
+    socket.on('join_room', data => enter(false, data));
+    socket.on('create_room', data => enter(true, data));
+    socket.on('recover_room', ({ roomId, recoveryCode }) => {
+      try {
+        if (!guest.username) throw new Error('请先设置全局昵称');
+        const result = roomManager.recoverOwner(roomId, recoveryCode, guest.id);
+        socket.emit('recovery_success', { roomId: result.room.id, recoveryCode: result.recoveryCode });
+        io.to(`room:${result.room.id}`).emit('room_state', roomManager.getRoomState(result.room));
+      } catch (err) { socket.emit('error_message', { message: err.message, code: err.code }); }
     });
 
     // 房主删除房间 (从服务器彻底销毁)
@@ -71,10 +83,11 @@ function setupRoomSocketHandlers(io, roomManager) {
         }
 
         roomManager.deleteRoom(roomId, socket.id);
-        io.to(`room:${roomId}`).emit('room_deleted', {
+        io.to(`room:${room.id}`).emit('room_deleted', {
           roomId,
           message: '房主已删除该房间'
         });
+        io.in(`room:${room.id}`).socketsLeave(`room:${room.id}`);
         io.emit('rooms_updated', roomManager.listRooms());
       } catch (err) {
         socket.emit('error_message', { message: err.message });
@@ -85,6 +98,7 @@ function setupRoomSocketHandlers(io, roomManager) {
     socket.on('leave_room', () => {
       const res = roomManager.removeMember(socket.id);
       if (res) {
+        socket.data.roomId = null;
         socket.leave(`room:${res.room.id}`);
         if (!res.destroyed) {
           io.to(`room:${res.room.id}`).emit('room_state', roomManager.getRoomState(res.room));
@@ -147,14 +161,14 @@ function setupRoomSocketHandlers(io, roomManager) {
     });
 
     // 添加歌曲到歌单（全体成员可用）
-    socket.on('add_to_playlist', async ({ roomId, song, username }, callback) => {
+    socket.on('add_to_playlist', async ({ roomId, song }, callback) => {
       try {
-        const { room, songItem } = await roomManager.addSong(roomId, song, username);
+        const { room, songItem } = await roomManager.addSong(roomId, song, guest.username, socket.id);
         const state = roomManager.getRoomState(room);
 
         io.to(`room:${room.id}`).emit('room_state', state);
         io.to(`room:${room.id}`).emit('system_notice', {
-          message: `${username || '听友'} 添加了《${song.name}》`
+          message: `${guest.username} 添加了《${song.name}》`
         });
 
         if (typeof callback === 'function') {
@@ -170,13 +184,40 @@ function setupRoomSocketHandlers(io, roomManager) {
       }
     });
 
+    // 直链过期自愈上报：服务端按歌曲 ID 重新解析后广播给房内全体成员
+    socket.on('refresh_song_url', async ({ roomId, songUid }, callback) => {
+      try {
+        const result = await roomManager.refreshSongUrl(roomId, songUid, socket.id);
+        if (typeof callback === 'function') callback({ success: true, ...result });
+      } catch (err) {
+        console.error('[Socket] refresh_song_url error:', err);
+        if (typeof callback === 'function') callback({ success: false, message: err.message });
+      }
+    });
+
+    // 批量导入歌单/专辑（全体成员可用）：一次提交多首，服务端按上限截断
+    socket.on('add_songs_to_playlist', async ({ roomId, songs }, callback) => {
+      try {
+        const { room, added, skipped } = await roomManager.addSongs(roomId, songs, guest.username, socket.id);
+        io.to(`room:${room.id}`).emit('room_state', roomManager.getRoomState(room));
+        io.to(`room:${room.id}`).emit('system_notice', {
+          message: `${guest.username} 导入了 ${added} 首歌${skipped > 0 ? `，${skipped} 首超出歌单上限未添加` : ''}`
+        });
+        if (typeof callback === 'function') callback({ success: true, added, skipped });
+      } catch (err) {
+        console.error('[Socket] add_songs_to_playlist error:', err);
+        if (typeof callback === 'function') callback({ success: false, message: err.message });
+        else socket.emit('error_message', { message: err.message });
+      }
+    });
+
     // 调整歌单播放顺序（鉴权：房主与管理员）
-    socket.on('reorder_playlist', ({ roomId, fromIndex, toIndex, username }) => {
+    socket.on('reorder_playlist', ({ roomId, fromIndex, toIndex }) => {
       try {
         const room = roomManager.reorderPlaylist(roomId, fromIndex, toIndex, socket.id);
         io.to(`room:${room.id}`).emit('room_state', roomManager.getRoomState(room));
         io.to(`room:${room.id}`).emit('system_notice', {
-          message: `${username || '管理'} 调整了歌单顺序`
+          message: `${guest.username} 调整了歌单顺序`
         });
       } catch (err) {
         socket.emit('error_message', { message: err.message });
@@ -184,12 +225,12 @@ function setupRoomSocketHandlers(io, roomManager) {
     });
 
     // 删除歌单中的歌曲（鉴权：房主与管理员）
-    socket.on('remove_song', ({ roomId, songUid, username }) => {
+    socket.on('remove_song', ({ roomId, songUid }) => {
       try {
         const room = roomManager.removeSong(roomId, songUid, socket.id);
         io.to(`room:${room.id}`).emit('room_state', roomManager.getRoomState(room));
         io.to(`room:${room.id}`).emit('system_notice', {
-          message: `${username || '管理'} 移除了歌曲`
+          message: `${guest.username} 移除了歌曲`
         });
       } catch (err) {
         socket.emit('error_message', { message: err.message });
@@ -197,11 +238,11 @@ function setupRoomSocketHandlers(io, roomManager) {
     });
 
     // 播放指定歌曲（鉴权：房主与管理员）
-    socket.on('play_song_at', ({ roomId, index, username }) => {
+    socket.on('play_song_at', ({ roomId, index }) => {
       try {
         const room = roomManager.playSongAt(roomId, index, socket.id);
         io.to(`room:${room.id}`).emit('system_notice', {
-          message: `${username || '管理'} 切到了《${room.playlist[index]?.name}》`
+          message: `${guest.username} 切到了《${room.playlist[index]?.name}》`
         });
       } catch (err) {
         socket.emit('error_message', { message: err.message });
@@ -209,7 +250,7 @@ function setupRoomSocketHandlers(io, roomManager) {
     });
 
     // 播放/暂停（鉴权：房主与管理员）
-    socket.on('toggle_playback', ({ roomId, isPlaying, username }) => {
+    socket.on('toggle_playback', ({ roomId, isPlaying }) => {
       try {
         const room = roomManager.togglePlayback(roomId, isPlaying, socket.id);
         const currentSong = room.playlist[room.currentIndex];
@@ -228,7 +269,7 @@ function setupRoomSocketHandlers(io, roomManager) {
         });
         io.to(`room:${room.id}`).emit('room_state', state);
         io.to(`room:${room.id}`).emit('system_notice', {
-          message: `${username || '管理'} ${room.isPlaying ? '恢复' : '暂停'}了播放`
+          message: `${guest.username} ${room.isPlaying ? '恢复' : '暂停'}了播放`
         });
       } catch (err) {
         socket.emit('error_message', { message: err.message });
@@ -236,11 +277,11 @@ function setupRoomSocketHandlers(io, roomManager) {
     });
 
     // 切歌（鉴权：房主与管理员）
-    socket.on('skip_song', ({ roomId, direction, username }) => {
+    socket.on('skip_song', ({ roomId, direction }) => {
       try {
         const room = roomManager.skipSong(roomId, direction, socket.id);
         io.to(`room:${room.id}`).emit('system_notice', {
-          message: `${username || '管理'} 切歌了`
+          message: `${guest.username} 切歌了`
         });
       } catch (err) {
         socket.emit('error_message', { message: err.message });
@@ -248,7 +289,11 @@ function setupRoomSocketHandlers(io, roomManager) {
     });
 
     // 拖动进度条（鉴权：房主与管理员）
-    socket.on('seek_playback', ({ roomId, seconds, username }) => {
+    socket.on('report_duration', ({ songUid, duration }) => {
+      roomManager.reportDuration(socket.data.roomId, songUid, duration, socket.id);
+    });
+
+    socket.on('seek_playback', ({ roomId, seconds }) => {
       try {
         const room = roomManager.seekPlayback(roomId, seconds, socket.id);
         const currentSong = room.playlist[room.currentIndex];

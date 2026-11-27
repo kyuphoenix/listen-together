@@ -3,7 +3,7 @@
  * 严格区分：
  * 1. 我创建的房间 (My Created Rooms)：仅由当前用户创建的房间，绝不出现在加入列表中
  * 2. 我加入过的房间 (My Joined Rooms)：当前用户加入的他人房间
- * 服务端默认不保存普通用户信息，数据纯本地存储 (localStorage)
+ * 访问历史仅保存在浏览器 localStorage；身份与昵称由服务端管理。
  */
 
 import { elements } from './state.js';
@@ -84,8 +84,10 @@ export function saveRoomRecord({ id, name, role, isTemporary, bitrate, hasPasswo
       localStorage.setItem(STORAGE_JOINED_KEY, JSON.stringify(prunedJoined));
     } else {
       // 2. 如果是加入的他人的房间：存入“我加入过的房间”，且绝不能是自己创建的房间
-      const isAlreadyCreatedByMe = createdList.some(r => r.id === upperId);
-      if (isAlreadyCreatedByMe) return; // 自己创建的房间不可进入加入列表
+      // 恢复转移后，历史记录不能继续将前任房主显示为当前房主。
+      if (createdList.some(r => r.id === upperId)) {
+        localStorage.setItem(STORAGE_CREATED_KEY, JSON.stringify(createdList.filter(r => r.id !== upperId)));
+      }
 
       const existingIdx = joinedList.findIndex(r => r.id === upperId);
       const record = {

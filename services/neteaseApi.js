@@ -1,140 +1,104 @@
-const api = require('@neteasecloudmusicapienhanced/api');
 const configService = require('./configService');
+const songStore = require('./songStore');
+const enhanced = require('./enhancedMusic');
+const chksz = require('./chkszMusic');
+const { validId } = require('./musicRecords');
 
-/**
- * 封装网易云音乐接口交互
- */
+function provider(name = 'enhanced') {
+  if (name === 'enhanced') return enhanced;
+  if (name === 'chksz') return chksz;
+  throw new Error('Invalid provider');
+}
+
+function failure(error, message) {
+  // Never stringify an upstream exception. It can include the key, cookie or request body.
+  return { success: false, message: error instanceof chksz.ChkszError ? error.message : message };
+}
+
 class NeteaseService {
-  getApiConfig() {
-    return configService.getRawConfig().api || {};
-  }
+  getApiConfig() { return configService.getRawConfig().api || {}; }
 
-  /**
-   * 搜索单曲
-   * @param {string} keywords 搜索关键词
-   * @param {number} limit 返回条数
-   * @param {number} page 页码（从1开始）
-   */
   async searchSongs(keywords, limit = 20, page = 1) {
-    if (!keywords || !keywords.trim()) {
+    if (typeof keywords !== 'string' || !keywords.trim()) {
       return { success: false, message: '搜索关键词不能为空', songs: [] };
     }
-
-    const apiCfg = this.getApiConfig();
-
+    if (!validId(limit) || !validId(page) || !Number.isSafeInteger((page - 1) * limit)) {
+      return { success: false, message: '搜索分页参数无效', songs: [] };
+    }
     try {
-      const offset = (page - 1) * limit;
-      const params = {
-        keywords: keywords.trim(),
-        type: 1, // 1 为单曲
-        limit,
-        offset
-      };
-      if (apiCfg.cookie) {
-        params.cookie = apiCfg.cookie;
-      }
-
-      const res = await api.cloudsearch(params);
-
-      const songsList = res.body?.result?.songs || [];
-      const songs = songsList.map(song => {
-        const artists = (song.ar || []).map(a => a.name).join(' / ') || '未知歌手';
-        const album = song.al?.name || '未知专辑';
-        const cover = song.al?.picUrl || '';
-        const duration = Math.round((song.dt || 0) / 1000); // 毫秒转为秒
-
-        return {
-          id: song.id,
-          name: song.name,
-          artists,
-          album,
-          cover,
-          duration,
-          fee: song.fee
-        };
-      });
-
-      return {
-        success: true,
-        total: res.body?.result?.songCount || songs.length,
-        songs
-      };
-    } catch (err) {
-      console.error('[NeteaseService] searchSongs error:', err);
-      return {
-        success: false,
-        message: err.message || '搜索歌曲失败',
-        songs: []
-      };
+      const cfg = this.getApiConfig();
+      const result = await provider(cfg.searchProvider).search(cfg, keywords.trim(), Number(limit), (page - 1) * limit);
+      // 搜索结果顺带写入全局歌曲缓存，后续房间按 ID 就能取到名称与封面。
+      songStore.upsertMany(result.songs);
+      return { success: true, ...result };
+    } catch (error) {
+      return { ...failure(error, '搜索失败，请检查音乐服务配置或稍后重试'), songs: [] };
     }
   }
 
-  /**
-   * 获取歌曲的直链播放地址
-   * @param {number|string} songId 歌曲ID
-   * @param {number} br 码率，若不提供则使用配置值，默认 320000
-   */
-  async getSongUrl(songId, br) {
-    const apiCfg = this.getApiConfig();
-    const targetBr = br || apiCfg.preferBitrate || 320000;
-
+  // 乐观缓存：命中就直接下发，不校验时效；force 跳过快取，用于直链失效后的重新解析。
+  async getSongUrl(songId, br, options = {}) {
+    if (!validId(songId)) return { success: false, message: '歌曲 ID 无效' };
     try {
-      // 1. 尝试直接通过官方 song_url 接口获取播放直链
-      const params = { id: songId, br: targetBr };
-      if (apiCfg.cookie) {
-        params.cookie = apiCfg.cookie;
+      const cfg = this.getApiConfig();
+      const bitrate = br ?? cfg.preferBitrate ?? 320000;
+      if (!options.force) {
+        const cached = songStore.getAudio(songId, bitrate);
+        if (cached?.url) return { success: true, ...cached, cached: true };
       }
+      const result = await provider(cfg.downloadProvider).songUrl(cfg, songId, bitrate);
+      if (result?.url) songStore.putAudio(songId, bitrate, result);
+      return { success: true, ...result };
+    } catch (error) { return failure(error, '获取播放地址失败，请检查音乐服务配置或稍后重试'); }
+  }
 
-      const res = await api.song_url(params);
-      const data = res.body?.data?.[0];
-      let url = data?.url || null;
+  async getLyrics(id) {
+    if (!validId(id)) return { success: false, message: '歌曲 ID 无效' };
+    try {
+      const cfg = this.getApiConfig();
+      return { success: true, ...await provider(cfg.searchProvider).lyrics(cfg, id) };
+    } catch (error) { return failure(error, '获取歌词失败，请检查音乐服务配置或稍后重试'); }
+  }
 
-      if (url) {
-        return {
-          success: true,
-          url,
-          br: data.br,
-          size: data.size,
-          type: data.type || 'mp3'
-        };
+  async getPlaylist(id) {
+    if (!validId(id)) return { success: false, message: '歌单 ID 无效' };
+    try {
+      const cfg = this.getApiConfig();
+      return { success: true, ...await provider(cfg.searchProvider).playlist(cfg, id) };
+    } catch (error) { return failure(error, '获取歌单失败，请检查音乐服务配置或稍后重试'); }
+  }
+
+  // 导入预览：返回歌单/专辑/单曲的封面、标题和曲目，供前端勾选后批量入队。
+  async getImportSource(kind, id) {
+    if (!['playlist', 'album', 'song'].includes(kind)) return { success: false, message: '请选择导入方式' };
+    if (!validId(id)) return { success: false, message: kind === 'album' ? '专辑 ID 无效' : kind === 'song' ? '歌曲 ID 无效' : '歌单 ID 无效' };
+    try {
+      const cfg = this.getApiConfig();
+      const source = provider(cfg.searchProvider);
+      // Chksz 只提供搜索/歌词/歌单/直链；专辑与单曲详情固定由 EnhancedAPI 解析。
+      const detail = typeof source.album === 'function' ? source : enhanced;
+      if (kind === 'song') {
+        const { song } = await detail.songDetail(cfg, id);
+        songStore.upsert(song);
+        return { success: true, kind, ...song, trackCount: 1, tracks: [song] };
       }
-
-      // 2. 若返回为空且开启了解灰，调用解灰 match 工具匹配高可用直链
-      if (apiCfg.enableUnblockMatch !== false) {
-        console.log(`[NeteaseService] song_url is null for id ${songId}, trying song_url_match...`);
-        try {
-          const matchRes = await api.song_url_match({ id: songId });
-          const matchedUrl = matchRes.body?.data || matchRes.body?.proxyUrl;
-          if (matchedUrl) {
-            console.log(`[NeteaseService] song_url_match succeeded for id ${songId}`);
-            return {
-              success: true,
-              url: matchedUrl,
-              isMatched: true,
-              type: 'mp3'
-            };
-          }
-        } catch (matchErr) {
-          console.warn(`[NeteaseService] song_url_match failed for id ${songId}:`, matchErr.message);
-        }
+      if (kind === 'album') {
+        const { album } = await detail.album(cfg, id);
+        songStore.upsertMany(album.tracks);
+        return { success: true, kind, ...album };
       }
-
-      // 3. 兜底回退至网易云官方外链 (music.163.com)
-      const fallbackUrl = `http://music.163.com/song/media/outer/url?id=${songId}.mp3`;
-      return {
-        success: true,
-        url: fallbackUrl,
-        isFallback: true,
-        type: 'mp3'
-      };
-    } catch (err) {
-      console.error(`[NeteaseService] getSongUrl error for id ${songId}:`, err);
-      return {
-        success: true,
-        url: `http://music.163.com/song/media/outer/url?id=${songId}.mp3`,
-        isFallback: true,
-        type: 'mp3'
-      };
+      const { playlist } = await source.playlist(cfg, id);
+      if (playlist.tracks.length >= playlist.trackCount || typeof source.playlistTracks !== 'function') {
+        songStore.upsertMany(playlist.tracks);
+        return { success: true, kind, ...playlist };
+      }
+      const tracks = await source.playlistTracks(cfg, id, playlist.trackCount);
+      const merged = tracks.length ? tracks : playlist.tracks;
+      songStore.upsertMany(merged);
+      return { success: true, kind, ...playlist, tracks: merged };
+    } catch (error) {
+      const labels = { song: '歌曲解析失败', album: '专辑解析失败', playlist: '歌单解析失败' };
+      return failure(error, `${labels[kind]}，请检查音乐服务配置或稍后重试`);
     }
   }
 }

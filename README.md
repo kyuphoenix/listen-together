@@ -6,7 +6,7 @@
 
 ## 目录
 1. [系统整体架构与模块职责划分](#一系统整体架构与模块职责划分)
-2. [浏览器设备指纹与用户标识逻辑](#二浏览器设备指纹与用户标识逻辑)
+2. [匿名会话、统一昵称与房主恢复](#二匿名会话、统一昵称与房主恢复)
 3. [房间全生命周期与数据模型 (RoomManager)](#三房间全生命周期与数据模型-roommanager)
 4. [三级权限控制与前端视图隔离逻辑](#四三级权限控制与前端视图隔离逻辑)
 5. [本地房间存储与分流逻辑 (LocalRooms)](#五本地房间存储与分流逻辑-localrooms)
@@ -36,6 +36,7 @@
 │
 ├── services/                          # 核心业务服务层
 │   ├── db.js                          # SQLite 数据库服务层 (基于 Node 原生 node:sqlite，WAL 高性能模式)
+│   ├── guestService.js                # 匿名会话和服务端昵称
 │   ├── configService.js               # 动态配置、SHA-256 密码哈希与 Token 鉴权持久化
 │   ├── neteaseApi.js                  # 网易云音乐 API 深度封装（搜索、直链、解灰代理）
 │   └── roomManager.js                 # 房间状态机、锚点时钟、竞态版本控制、持久化与生命周期
@@ -52,7 +53,8 @@
     ├── style.css                      # 完整视觉样式体系（玻璃拟态、响应式排版）
     └── js/                            # 模块化前端脚本
         ├── state.js                   # 全局响应式状态（含 anchorSeconds、roomVersion）与 DOM 索引
-        ├── fingerprint.js             # 客户端浏览器硬件/环境稳定指纹生成器（UX 重连标识）
+        ├── guest.js                   # 匿名会话初始化和统一昵称设置
+        ├── recovery.js                # 私下展示、复制和使用房主恢复码
         ├── localRooms.js              # 纯本地浏览器存储管理器（创建与加入严格隔离）
         ├── audioPlayer.js             # HTML5 Audio 封装、起播缓冲对齐、直链降级与平滑容差校准
         ├── lobby.js                   # 大厅交互（创建房间、加入房间、房间网格渲染）
@@ -66,22 +68,14 @@
 
 ---
 
-## 二、浏览器设备指纹与用户标识逻辑
+## 二、匿名会话、统一昵称与房主恢复
 
-### 1. 指纹生成原理 (`public/js/fingerprint.js`)
-为了保证不同用户具有独立标识，且同一用户使用同一浏览器访问时保持同一套身份信息，系统不依赖第三方 Cookie，而是利用浏览器固有的**硬件环境与渲染特征**计算稳定哈希：
-1. **Canvas 绘制指纹**：利用 HTML5 Canvas 绘制隐藏的几何图形与特定字体文本，提取 `toDataURL` 校验码（不同 GPU、操作系统字渲染抗锯齿会产生不同的像素指纹）。
-2. **WebGL 硬件特征**：读取显卡底层供应商（`UNMASKED_VENDOR_WEBGL`）和渲染器型号（`UNMASKED_RENDERER_WEBGL`）。
-3. **音频上下文渲染特征**：创建无声 `OfflineAudioContext`，分析音频信号处理后的频域切片特征。
-4. **硬件与环境常数**：`screen.width/height`、`devicePixelRatio`、`navigator.hardwareConcurrency`（CPU核心数）、`navigator.language`、`Intl.DateTimeFormat` 时区。
+无需注册。首次打开可直接浏览大厅；建房、进房或恢复房主前设置一个 **1–12 字昵称**。点击顶栏昵称可修改，同一浏览器会话中的所有房间和已连接标签页同步更新。允许重名；昵称不是权限凭据。历史歌单中的添加者名称是添加当时的快照。
 
-通过 32 位 MurmurHash / FNV-1a 算法将上述组合特征生成固定长度哈希（例如 `fp_a1b2c3d4e5f6...`），并计算出 6 位的短识别码（如 `FP-A1B2C3`）用于默认昵称（`听友_1234`）和前端展示。
-
-### 2. 服务端零用户隐私存储原则
-- 服务端**默认不持久化存储任何普通用户信息**。
-- 服务端仅在内存映射中绑定 `socket.id -> userId (指纹)`。
-- 用户断开重新连接或刷新页面时，服务端根据相同的浏览器指纹重新匹配并认领之前在房间中的身份（例如房主或管理员身份不会因页面刷新而丢失）。
-- **安全边界声明**：设备指纹明确**仅用于提升用户体验层面的无感重连认领**，绝不可作为对抗攻击者的密码学安全凭据。敏感系统管理操作必须依赖强密码与加密 Bearer Token。
+- `GET /api/guest` 初始化匿名会话或读取当前昵称；`PUT /api/guest` 接受 `{ "username": "新昵称" }`。会话依靠随机 `HttpOnly; SameSite=Lax` Cookie，不采集设备指纹。SQLite 的 `guest_sessions` 表保存令牌摘要、独立访客 ID、昵称及到期时间，不保存令牌原文。Cookie 有效期为一年；浏览器清除 Cookie、过期或换设备即为新的匿名访客。
+- Socket 握手必须带有效会话 Cookie。身份、权限和操作通知的昵称由服务端取得，不接受事件载荷中的 `userId` 或 `username` 自行认领。每条连接同时只加入一个业务房间，不同标签页可加入不同房间。
+- **邀请链接用于听歌，恢复码用于接管房间。** 新建长期房间时，单独向创建者展示恢复码，请自行保存。新设备在大厅设置昵称后，输入房间号与恢复码即可找回该房间的房主身份。每次使用都会轮换，旧码立即失效，旧会话不再拥有房主权限。此操作不恢复原访客的昵称、其他房间角色或本地浏览记录。临时房间不签发恢复码。
+- 公网部署使用 HTTPS，并设置 **`NODE_ENV=production`**，以便反向代理终止 TLS 时仍设置 `Secure` Cookie。反向代理应保留原始 `Host` 并支持 Socket.IO 升级。管理员后台仍有独立的登录和 Token，不使用访客凭据。
 
 ---
 
@@ -96,8 +90,8 @@
   id: "7A9B2C",                      // 6位大写随机字母数字房间代码
   name: "我的音乐空间",                // 房间名称
   ownerSocketId: "...",               // 房主当前 Socket 连接 ID
-  ownerUserId: "fp_...",              // 房主浏览器指纹 ID（跨连接不变）
-  adminUserIds: Set<string>,          // 管理员指纹 ID 集合
+  ownerUserId: "guest_...",              // 房主匿名访客 ID（跨连接不变）
+  adminUserIds: Set<string>,          // 管理员访客 ID 集合
   members: Map<socketId, Member>,     // 在线成员字典
   playlist: Array<Song>,              // 房间待播歌单
   currentIndex: 0,                    // 当前播放歌曲索引
@@ -196,8 +190,8 @@
    - **立即从 `listen_my_joined_rooms` 中移除该房间 ID**；
    - 严格保证：自己创建的房间**绝对不会**混入加入过的房间列表中。
 2. **若当前角色是成员或管理 (`role !== 'owner'`)**：
-   - 首先检查 `listen_my_created_rooms`，若发现该房间由当前用户创建，则中止写入（防止多标签页冲突）；
-   - 否则写入 `listen_my_joined_rooms`。
+   - 若服务端角色已不再是房主，从 `listen_my_created_rooms` 移除此房间（例如恢复码已转移所有权）；
+   - 写入 `listen_my_joined_rooms`。
 3. **渲染隔离**：
    - 大厅上方独立渲染「👑 我创建的房间」（支持进入管理与卡片删除）；
    - 大厅下方独立渲染「🕒 我加入过的房间」（支持点击重返与清空历史）。
@@ -291,22 +285,28 @@ const onMetadataLoaded = () => {
 当慢速客户端完成缓冲准备发声时，自动跨越加载延迟，与快速客户端在相同毫秒刻度起播。
 
 ### 2. 直链防盗链、跨域与时效失效容灾降级
-直链外链直连能够极大节约服务器中转带宽，但网易云音乐直链存在时效限制与部分网络环境下的防盗链拦截：
+直链外链直连能够极大节约服务器中转带宽，但网易云音乐直链存在时效限制与部分网络环境下的防盗链拦截。系统用「本地代理兜底 + 全局直链自愈」两层机制处理：
+
 1. **优先直连播放**：首次加载直接将 `audio.src` 指向 CDN 直链；
-2. **错误捕获降级**：监听 HTML5 Audio `error` 事件（捕获 403 Forbidden、CORS Blocked 或链接过期）：
+2. **本地代理兜底**：监听 HTML5 Audio `error` 事件（捕获 403 Forbidden、CORS Blocked 或链接过期），立即切到服务端 HTTP Range 206 分段反向代理，保证当前听众不中断：
    ```javascript
    audio.addEventListener('error', () => {
      if (!state.usingStreamProxy) {
        state.usingStreamProxy = true;
-       // 无缝切换为服务端 HTTP Range 206 分段反向代理
        audio.src = `/api/stream?id=${currentSong.id}&bitrate=${state.roomState.bitrate}`;
        audio.load();
        audio.play();
-       showToast('直链访问受阻，已无缝切换至高可用代理通道', 'info');
      }
    });
    ```
-保证直链失效或被拦截时用户无感续播。
+3. **直链过期上报与全房自愈**：同一个失效直链在本机只上报一次（`failedUrls` 记录 `songUid|url`）。
+   ```javascript
+   state.socket.emit('refresh_song_url', { roomId: state.currentRoomId, songUid: currentSong.uid });
+   ```
+   服务端 `RoomManager.refreshSongUrl` 校验调用者是房间成员、歌曲仍在歌单中，按歌曲 ID 用房间码率重新解析，然后向 `room:<id>` 广播 `song_url_refreshed`（`{ songUid, songId, url, streamUrl }`）。房间内每个客户端据此换源，并从房间锚点时间继续播放，不必各自等待代理通道。
+   - **合并重复上报**：同一首歌 5 秒内的并发/重复上报只触发一次上游请求，其余直接返回 `refreshed: false`，避免一次断流耗尽解析额度；上报不递增 `version`，播放锚点不变。
+   - **不来回重试**：客户端收到的新直链若与本地已失败的地址相同，继续保持代理通道，不会陷入「换源—失败—再换源」的循环；同一首歌最多自动刷新 3 次，上游持续异常时留在代理通道。
+   - **单曲上报失败不影响播放**：上报本身是尽力而为，代理兜底仍然生效。
 
 ---
 
@@ -357,7 +357,7 @@ state.roomVersion = syncData.version;
 
 ### 1. 高频热状态与低频配置冷数据分层
 - **高频热状态（播放进行秒数）**：不再每秒写盘，而是完全由 `anchorSeconds + anchorTimestamp` 在内存中闭包计算，**磁盘零 I/O 损耗**；
-- **重要冷数据与配置**：房间元数据（ID、名称、属性、音质、密码哈希、房主指纹、歌单、当前索引、离线秒数），仅在状态发生实质变更时通过事务安全写入 SQLite 数据库。
+- **重要冷数据与配置**：房间元数据（ID、名称、属性、音质、密码哈希、房主访客 ID、歌单、当前索引、离线秒数），仅在状态发生实质变更时写入 SQLite 数据库。
 
 ### 2. SQLite 数据库持久化存储设计 (`data/listen.db`)
 系统已全面淘汰传统 `data/*.json` 文件存储，基于 Node.js 原生内置的高性能同步引擎 `node:sqlite`（`DatabaseSync`）构建底层数据库服务（[services/db.js](file:///d:/Downloads/工具/一起听/services/db.js)），运行于 **WAL (Write-Ahead Logging)** 模式，具备无并发锁死、原子性写入与崩溃恢复安全保障：
@@ -366,9 +366,9 @@ state.roomVersion = syncData.version;
      - `id TEXT PRIMARY KEY`：6 位大写房间唯一编号；
      - `name TEXT NOT NULL`：房间名称；
      - `created_at INTEGER` / `last_joined_at INTEGER`：创建时间戳与最后加入时间戳（用于超时清理）；
-     - `owner_user_id TEXT`：房主浏览器指纹 ID；
+     - `owner_user_id TEXT`：房主匿名访客 ID；
      - `admin_user_ids TEXT`：管理员用户 ID 列表（JSON 序列化存储）；
-     - `playlist TEXT`：房间播放列表（歌曲对象数组序列化存储）；
+     - `playlist TEXT`：房间播放列表，**只序列化歌曲 ID 引用**（`{ uid, id, addedBy, addedAt }`）；名称、封面、时长与音频直链统一从全局歌曲表按 ID 解析，不重复落库；
      - `current_index INTEGER`：当前播放曲目索引；
      - `anchor_seconds REAL`：播放进度基准锚点秒数；
      - `loop_mode TEXT`：循环模式（`list` / `single` / `random`）；
@@ -379,22 +379,56 @@ state.roomVersion = syncData.version;
      - `version INTEGER`：竞态版本序号；
      - `saved_state TEXT`：全员离线挂起保存状态；
      - `updated_at INTEGER`：记录最后修改时间戳。
-  2. **`admin_tokens` 管理员认证会话表**：
+  2. **`songs` 全局歌曲表**（所有房间共享一条记录，[services/songStore.js](file:///d:/Downloads/工具/一起听/services/songStore.js)）：
+     - `id TEXT PRIMARY KEY`：网易云歌曲 ID（统一以字符串存储）；
+     - `name` / `artists` / `album`：歌曲元数据；
+     - `cover TEXT`：封面直链；
+     - `duration INTEGER`：时长（秒），可由任一客户端上报的音频元数据补齐；
+     - `fee INTEGER`：付费标记（可空）；
+     - `updated_at INTEGER`：最后写入时间戳。
+  3. **`song_urls` 音频直链表**：
+     - `id TEXT` + `br INTEGER`：歌曲 ID 与码率组成主键，128k/320k/无损各自独立缓存；
+     - `payload TEXT`：解析结果 JSON（`url`、`br`、`size`、`type`、`duration` 等，已做凭据清洗）；
+     - `resolved_at INTEGER`：解析时间戳，每小时清理一次 7 天未更新的记录。
+  4. **`admin_tokens` 管理员认证会话表**：
      - `token TEXT PRIMARY KEY`：32 字节高强度随机十六进制令牌；
      - `created_at INTEGER`：生成时间戳；
      - `expires_at INTEGER`：过期时间戳（默认 24 小时）。
 - **临时房间排他原则**：临时房间（`isTemporary: true`）严格恪守阅后即焚原则，仅保留在 Node.js 内存 Map 中，绝不写入 SQLite 数据库。
 
-### 3. 服务端重启无感恢复
+### 3. 全局歌曲缓存与乐观缓存策略
+网易云直链有时效，且同一首歌会被多个房间反复点播。为避免每间房各自解析、各自失效，系统把歌曲数据收拢成**一份全局缓存**：
+
+- **房间歌单只存 ID**：`room.playlist[i]` 只有 `{ uid, id, addedBy, addedAt }`。对外下发 `room_state` 时由 `RoomManager.hydrateSong` 用 `id` 去 `songStore` 取元数据与当前房间码率的直链，合成为完整条目。`uid` 是房间内的操作句柄（点播、删除、排序都按它定位），与歌曲 ID 分离，所以同一首歌可以在一个房间里出现多次。
+- **乐观缓存（optimistic cache）**：`songStore.getAudio(id, br)` 命中即直接下发，**不校验时效**。这避免了“每次都验证一次 → 等于没缓存”的问题；过期由客户端发现（`error` 上报）后触发强制重新解析。
+- **强制重新解析**：`neteaseService.getSongUrl(id, br, { force: true })` 跳过快取，解析成功后写回 `song_urls`，其他房间下一次水合就拿最新地址。这就是「一个客户端发现直链失效 → 服务端重解析 → 全房（乃至全站同曲）更新」的闭环。
+- **两级存储**：进程内 LRU（`songs` / `urls` 各上限 5000 条）挡在前面，SQLite 负责持久化，重启后歌单引用仍能恢复到完整状态（`loadPersistentRooms` 会用 `normalizePlaylist` 按 ID 重新水合）。旧版本把整个歌曲对象写进 `playlist` 的历史数据会在首次加载时自动补录进 `songs`，之后落库只剩引用。
+- **写入时机**：搜索、歌单/专辑/单曲导入、点歌、`report_duration` 都会 `songStore.upsert(...)`，所以搜过一次的歌，之后在别的房间按 ID 添加入库就能直接拿到名称与封面。
+
+### 4. 下一首预取与客户端预缓冲
+切歌空档主要来自「检测到播完 → 解析直链 → 下发 → 客户端建连缓冲」。现在把前两步提前：
+
+1. **服务端预取**：全局时钟每秒检查活跃房间，当 `duration - curSeconds <= 15` 且歌单多于一首时，调用 `prefetchNextSong` 解析下一首（优先命中全局缓存，命中则零上游请求；并发预取按 `prefetchInflight` 合并），成功后广播 `song_url_prefetched`（`{ songUid, songId, url, streamUrl }`），并记在 `room.prefetch`。
+2. **切歌直接复用**：`resolveSongAndAdvance` 通过 `resolveSongAudio` 优先取 `room.prefetch`，其次取全局缓存，都没有才请求上游；用完清空，形成滚动预取。
+3. **客户端预缓冲**：`public/js/audioPlayer.js` 的 `preloadNextSong()` 在每次 `room_state` 渲染后、拿到 `song_url_prefetched` 后，用隐藏的 `new Audio()` 以 `preload='auto'` 预加载下一首；切歌时 `stopPrefetch()` 释放旧对象。真正播放仍由主 `<audio>` 加载，但连接与缓冲区已就绪，起播更快。
+4. **不改变播放语义**：预取只解析地址、不改锚点、不递增 `version`，预取失败也不阻塞播放（切歌时会再解析一次）。
+
+### 5. 服务端重启无感恢复
 当 Node.js 进程重启（更新升级或崩溃自愈）：
 1. 服务启动时调用 `roomManager.loadPersistentRooms()` 从 SQLite `rooms` 表查询全部长期房间；
 2. 恢复房间歌单与配置，初始化 `isPlaying = false`，等待成员进入；
-3. 客户端由于断线自动重连，使用浏览器指纹认领之前房间并进入；
+3. 客户端由于断线自动重连，使用匿名会话重新加入之前的房间（受保护的房间可能需要重新输入密码）；
 4. 房间激活并自动从上次留存的位置无缝续播。
 
 ---
 
 ## 十、身份与凭据安全加固 (SHA-256 与公网安全部署)
+
+### 首次部署建议
+
+首版推荐**单域名、单 VPS、一个 Node 进程**，前面使用 Caddy 或 Nginx 提供 HTTPS。Express 提供 `public/`，同源的 `/api/*`、`/socket.io/*` 和 `/admin/*` 也交给 Node。房间在线状态在进程内，SQLite 放在 VPS 的持久磁盘上；不启用多进程负载均衡。首次部署使用新的数据库（默认 `data/listen.db`，可用 `DB_PATH` 指定新文件），不要上传本地试验库或复用默认管理员密码。
+
+Cloudflare 可选作 DNS/CDN，不必先使用 Pages。只缓存明确的静态资源；`/api/*`、`/socket.io/*` 和 `/admin/*` 绕过边缘缓存，保留 `Set-Cookie` 并支持 WebSocket 和 Socket.IO 轮询。若日后拆出独立静态站，仍建议在一个公开域名按路径路由：静态文件走静态托管，上述动态路径回源 VPS，保留与浏览器 Origin 匹配的 Host。
 
 ### 1. 房间访问密码加盐 SHA-256 哈希
 - 绝不在内存对象或持久化磁盘中留存明文房间密码；
@@ -432,16 +466,38 @@ state.roomVersion = syncData.version;
 
 ## 十一、网易云音乐接口对接与分段流媒体代理
 
-底层依托 `@neteasecloudmusicapienhanced/api` 模块（详见 [services/neteaseApi.js](file:///d:/Downloads/工具/一起听/services/neteaseApi.js)）。
+在 **管理后台 → API 与服务配置** 分别选择两个来源，保存后对后续请求生效，默认均为 EnhancedAPI。不必更改前台 API 地址。
+
+| 选择项 | 负责的操作 | 可选来源 |
+| --- | --- | --- |
+| 搜索服务 `searchProvider` | 关键词搜索、歌词、歌单解析（导入歌单）；专辑与单曲详情固定走 EnhancedAPI | `enhanced` 或 `chksz` |
+| 直链服务 `downloadProvider` | 根据网易云歌曲 ID 解析下载/播放地址、房间点歌、流代理回源 | `enhanced` 或 `chksz` |
+
+例如搜索选 EnhancedAPI，直链选 ChKSz：`GET /api/search?keywords=海底` 得到 `songs[i].id`，再请求 `GET /api/download?id=<歌曲ID>&br=320000`，后者只使用 ChKSz。也可反向搭配或全部选同一来源。`/api/download` **返回含 `url` 的 JSON，不是音频字节**；需要分段音频数据时用 `/api/stream`。
+
+直链解析结果会写入全局 `song_urls` 缓存（按歌曲 ID + 码率），命中时不再请求上游；切换来源后如需立即生效，可清空缓存或等待客户端触发重新解析。详见第 [9.3 节](#3-全局歌曲缓存与乐观缓存策略)。
+
+**ChKSz：** 服务器自动使用固定地址 `https://api.chksz.com`。只要任一项选 ChKSz，就需要管理员从[账户页](https://api.chksz.com/login)取得自己的 API Key，在后台填写一次。后台只显示配置状态，不回显密钥。切回 EnhancedAPI 后可以保留或主动清除 Key。Key 存在配置文件旁的 `.chksz-key` 文件，限制文件/备份读取权限，不提交 Git。按[官方接入说明](https://api.chksz.com/CHKSZ_API.MD)，Key 必须加在**服务器发往 ChKSz 的查询参数**中；不要记录带查询串的出站 URL。匿名听众和 EnhancedAPI 都不会收到 Key，ChKSz 也不会收到网易云 Cookie。站内听众共享管理员的 ChKSz 额度；公网部署时应对音乐接口设置限流，以免额度被耗尽。
+
+ChKSz 搜索使用 `/api/163_search`，歌词和歌单使用 `/api/163_lyric`、`/api/163_playlist`，直链使用 `/api/163_music` 的 JSON 模式。房间的 128k、320k、无损分别映射 `standard`、`exhigh`、`lossless`。拒绝访问、额度不足或限流时返回错误，不会擅自改用另一家服务。
+
+**EnhancedAPI：** 默认使用本地 `@neteasecloudmusicapienhanced/api` 模块，也可接入自己部署的 HTTP API。
+
+**已有网易云登录态，不必在上游再登录。** [上游文档「登录」](https://neteasecloudmusicapienhanced.js.org/#/?id=登录) 支持每次在 POST 正文里传 `cookie`，例如 `MUSIC_U=…`。这是部署者授权使用的网易云凭据，不是听众的本站匿名 Cookie，也不会赋予账号原本没有的权益。
+
+1. 进入管理后台 → **API 与服务配置**。自建上游时填 API 根地址（可含部署路径前缀）；留空继续用内置模块。
+2. 如需登录态，填入自己账号的 `MUSIC_U=…` 或完整的 `名称=值; 名称=值` 字符串并保存。后续分配给 EnhancedAPI 的请求会使用最新值，无需重启。后台只显示是否已设置，不检测登录状态；过期后须手动替换。留空保存保留现有值，清除请使用专门的清除选项。
+3. 仅填写自己控制的 HTTPS 上游（同机可用 `http://127.0.0.1:端口`）。**上游能读取该 Cookie**，请勿使用公共镜像或记录请求正文。远程请求使用 POST JSON，按文档在 URL 添加时间戳以避免上游按相同 URL 复用缓存；不在 URL 中传凭据，不跟随重定向。备用匹配和音频 CDN 请求不附带账号 Cookie。
+
 
 ### 1. 歌曲搜索与清洗 (`cloudsearch`)
-调用 `cloudsearch` 接口获取网易云音乐曲库资源，支持分页与关键词匹配，清洗出标准格式：
+调用所选来源的搜索接口获取网易云音乐曲库资源，支持分页与关键词匹配，清洗出标准格式：
 - `id`：歌曲唯一数字 ID
 - `name`：歌曲名称
 - `artists`：歌手信息组合字符串
 - `album`：专辑名称
 - `cover`：高清封面图像直链
-- `duration`：精确时长（秒）
+- `duration`：时长（秒）；上游未提供时为 0，播放时可从音频元数据补齐。
 
 ### 2. 动态码率解析与解灰降级匹配
 1. **主直链解析**：调用 `song_url` 传入房间配置的码率（320000 / 128000 / 999000），提取高品质音频地址。
@@ -455,6 +511,31 @@ state.roomVersion = syncData.version;
 - 服务端解析直链后作为中继代理，透传客户端传入的 `Range: bytes=start-end` 头；
 - 返回 `HTTP 206 Partial Content` 及 `Content-Range`、`Accept-Ranges: bytes`；
 - 彻底解决跨域报错，并支持音频拖拽寻道快速加载。
+
+### 4. 歌单 / 专辑 / 单曲导入 (`/api/import/preview`)
+房间歌单标签页提供三个入口：
+
+| 入口 | 输入 | 交互 |
+| --- | --- | --- |
+| 📥 导入歌单 | 歌单 ID 或链接 | 展示封面、标题与全部曲目，勾选部分或全选后批量加入 |
+| 💿 导入专辑 | 专辑 ID 或链接 | 同上，专辑曲目一次列出 |
+| 🎵 按 ID 加歌 | 歌曲 ID 或链接 | 先展示该 ID 对应的歌曲信息（封面、歌名、歌手、专辑、时长），用户确认后再加入 |
+
+- **链接解析只在服务端完成**（[services/musicLink.js](file:///d:/Downloads/工具/一起听/services/musicLink.js)）：只接受 `music.163.com` / `y.music.163.com` 的 `http(s)` 链接与纯数字 ID，不跟随短链或任何跳转；不合法输入返回 400，且不会向上游发起请求。
+- **链接类型优先于按钮选项**：`/album?id=…`、`/song?id=…`、`/playlist?id=…`（含 `#/…` 与 `/discover/toplist`）各自判定为专辑、单曲、歌单；纯数字 ID 才需要按按钮先选类型。分享文案中夹带的链接也可直接粘贴。
+- **上游选择**：歌单走「搜索服务」所选来源；**ChKSz 没有专辑和单曲详情接口，导入专辑与按 ID 加歌固定由 EnhancedAPI 解析**（无需在后台单独配置）。EnhancedAPI 的歌单详情若只返回部分曲目，会用 `/playlist/track/all` 分页补全。
+- **批量入队不逐首解析直链**（`add_songs_to_playlist` 事件，全体成员可用）：导入时只写入歌曲元数据，队列中的 `url` 为 `null`，切到该曲时再由 `resolveSongAndAdvance` 解析，避免一次导入几十首触发串行上游请求与限流。空歌单导入后会自动以第一首开播并解析直链。
+- **单曲添加**走既有的 `add_to_playlist`：确认后立即解析直链，解析失败会当场提示，不会把无法播放的歌曲写进歌单。
+- **容量上限**：仍受 `room.maxPlaylistLength` 约束。超出部分会被跳过并通过回调返回 `{ success, added, skipped }`，前端提示实际添加数量；单次批量请求最多 500 首。
+
+```text
+GET /api/import/preview?kind=playlist&input=24381616
+GET /api/import/preview?kind=album&input=https%3A%2F%2Fmusic.163.com%2Falbum%3Fid%3D32311
+GET /api/import/preview?kind=song&input=186016
+→ { success, kind, id, name, cover, creator|artist, trackCount, tracks: [{ id, name, artists, album, cover, duration, fee }] }
+```
+
+前端调用（[public/js/importPlaylist.js](file:///d:/Downloads/工具/一起听/public/js/importPlaylist.js)）：`state.socket.emit('add_songs_to_playlist', { roomId, songs }, callback)`，`songs` 只需要 `{ id, name, artists, album, cover, duration }`；服务端按连接身份校验房间成员资格，不接受载荷中的角色或昵称。
 
 ---
 
@@ -479,9 +560,10 @@ state.roomVersion = syncData.version;
   "adminPasswordHash": null,
   "adminPath": "admin",
   "api": {
+    "searchProvider": "enhanced",
+    "downloadProvider": "enhanced",
     "preferBitrate": 320000,
     "enableUnblockMatch": true,
-    "cookie": "",
     "customApiUrl": ""
   },
   "room": {
@@ -498,8 +580,8 @@ state.roomVersion = syncData.version;
 - `adminPath`：自定义隐蔽管理后台入口后缀（默认 `admin`，即完整访问路径为 `/admin/admin`；修改为 `xxx` 后即变为 `/admin/xxx`）。
 - `api.preferBitrate`：解析歌曲直链时的首选音质（`128000` 标准 / `320000` 极高 / `999000` 无损）。
 - `api.enableUnblockMatch`：是否开启 VIP / 灰色无版权歌曲的全网智能解灰匹配。
-- `api.cookie`：网易云账号认证凭据（可选，支持填入 VIP 账号 Cookie 解锁高品质音源）。
-- `api.customApiUrl`：第三方自建网易云 API 镜像服务地址（可选，留空则使用内置模块）。
+- 网易云 Cookie：在后台单独设置；管理接口只返回 `api.hasCookie`。凭据单独保存在配置文件旁的 `.cookie` 文件（默认 `config.json.cookie`）中，不是加密存储。限制服务器文件与备份的读取权限，不要提交或公开该文件。
+- `api.customApiUrl`：受信任的自建网易云 API 根地址（可选，留空使用内置模块）；如已有 Cookie，切换到不同来源的上游时须重新提供或明确清除凭据。
 - `room.defaultRoomName`：新建房间默认占位名。
 - `room.maxPlaylistLength`：每个房间待播歌单容量上限。
 - `room.syncIntervalMs`：服务端低频时基校准广播间隔（默认 15000ms）。
@@ -513,7 +595,7 @@ state.roomVersion = syncData.version;
 - 支持在线动态修改管理员密码，修改后旧 Token 立即失效。
 
 ### 4. 动态配置持久化与热加载
-管理后台修改的 API 码率、解灰开关、网易云 Cookie、自定义 API 地址、长期房间不活跃清理天数 $n$ 等参数，调用 `POST /api/admin/config` 即时写入 [config.json](file:///d:/Downloads/工具/一起听/config.json) 并实时生效，无需重启 Node.js 进程。
+管理后台通过 `POST /api/admin/config` 保存后实时生效，无需重启。普通设置写入 `config.json`，账号 Cookie 单独保存，不在读取或保存配置的响应中回显。
 
 ---
 
@@ -522,29 +604,36 @@ state.roomVersion = syncData.version;
 ### 1. 客户端发送事件 (Client -> Server)
 | 事件名 | 传参对象 | 鉴权要求 | 说明 |
 | :--- | :--- | :--- | :--- |
-| `create_room` | `{ roomName, username, userId, isTemporary, isVisible, bitrate, password }` | 无 | 创建新音乐房间 |
-| `join_room` | `{ roomId, username, userId, password }` | 密码哈希核验 | 加入指定房间 |
-| `leave_room` | `{ roomId, username, userId }` | 房间成员 | 主动退出房间 |
+| `recover_room` | `{ roomId, recoveryCode }` | 已设置昵称、有效恢复码 | 转移长期房间所有权并轮换恢复码 |
+| `create_room` | `{ roomName, isTemporary, isVisible, bitrate, password }` | 已设置昵称 | 创建新音乐房间 |
+| `join_room` | `{ roomId, password }` | 密码哈希核验 | 加入指定房间 |
+| `leave_room` | `{}` | 房间成员 | 主动退出房间 |
 | `delete_room` | `{ roomId }` | **仅房主** | 彻底销毁房间并从数据库清除 |
 | `set_admin` | `{ roomId, targetSocketId }` | **仅房主** | 任命指定成员为管理员 |
 | `revoke_admin` | `{ roomId, targetSocketId }` | **仅房主** | 撤销指定成员管理员权限 |
 | `update_room_settings` | `{ roomId, settings: { name, bitrate, isVisible } }` | **仅房主** | 更新房间名称、音质与可见性 |
-| `toggle_playback` | `{ roomId, isPlaying, username }` | 房主/管理员 | 切换播放与暂停（触发事件驱动同步） |
-| `seek_playback` | `{ roomId, seconds, username }` | 房主/管理员 | 调整播放进度条位置（触发事件驱动同步） |
-| `skip_song` | `{ roomId, direction: 1/-1, username }` | 房主/管理员 | 上一首 / 下一首切歌（竞态版本守护） |
-| `play_song_at` | `{ roomId, index, username }` | 房主/管理员 | 点播歌单内指定索引的歌曲 |
-| `reorder_playlist` | `{ roomId, fromIndex, toIndex, username }` | 房主/管理员 | 拖拽或调整歌单排序 |
-| `remove_song` | `{ roomId, songUid, username }` | 房主/管理员 | 从歌单中移除指定歌曲 |
-| `add_to_playlist` | `{ roomId, song, username }` | 全体成员 | 搜索后添加歌曲到歌单末尾 |
+| `toggle_playback` | `{ roomId, isPlaying }` | 房主/管理员 | 切换播放与暂停（触发事件驱动同步） |
+| `seek_playback` | `{ roomId, seconds }` | 房主/管理员 | 调整播放进度条位置（触发事件驱动同步） |
+| `skip_song` | `{ roomId, direction: 1/-1 }` | 房主/管理员 | 上一首 / 下一首切歌（竞态版本守护） |
+| `play_song_at` | `{ roomId, index }` | 房主/管理员 | 点播歌单内指定索引的歌曲 |
+| `reorder_playlist` | `{ roomId, fromIndex, toIndex }` | 房主/管理员 | 拖拽或调整歌单排序 |
+| `remove_song` | `{ roomId, songUid }` | 房主/管理员 | 从歌单中移除指定歌曲 |
+| `add_to_playlist` | `{ roomId, song }` | 全体成员 | 搜索后添加歌曲到歌单末尾 |
+| `add_songs_to_playlist` | `{ roomId, songs }` | 房间成员 | 批量导入歌单/专辑（回调 `{ success, added, skipped }`）；单曲仍用 `add_to_playlist` |
+| `refresh_song_url` | `{ roomId, songUid }` | 房间成员 | 直链失效上报，服务端重新解析后向全房广播新直链（回调 `{ success, refreshed }`） |
 | `search_music` | `{ keywords, limit, page }` | 全体成员 | 请求服务端搜索网易云曲库 |
 
 ### 2. 服务端推送事件 (Server -> Client)
 | 事件名 | 下发数据 | 说明 |
 | :--- | :--- | :--- |
-| `created_room_success` | `{ roomId }` | 房主创建房间成功通知 |
+| `guest_updated` | `{ username }` | 向同会话标签页同步当前昵称 |
+| `recovery_success` | `{ roomId, recoveryCode }` | 私下交付新恢复码 |
+| `created_room_success` | `{ roomId, recoveryCode? }` | 房主创建房间成功通知 |
 | `joined_room_success` | `{ roomId }` | 成员加入房间成功通知 |
 | `room_state` | `RoomState` 完整对象 (含 `anchorSeconds`, `version`) | 下发全量房间状态与歌单数据 |
 | `playback_sync` | `{ anchorSeconds, anchorTimestamp, isPlaying, version }` | 事件驱动或15s低频校准时基信号 |
+| `song_url_refreshed` | `{ songUid, songId, url, streamUrl }` | 直链刷新结果，房间内所有客户端换源并从锚点续播 |
+| `song_url_prefetched` | `{ songUid, songId, url, streamUrl }` | 下一首直链预取结果，客户端据此预缓冲 |
 | `song_changed` | `{ currentIndex, currentSong, version }` | 切歌广播通知 (携带递增版本号) |
 | `password_required` | `{ roomId, code, message }` | 房间需密码（`NEED_PASSWORD` / `WRONG_PASSWORD`） |
 | `room_deleted` | `{ roomId, message }` | 房主删除房间通知（移出房间） |
@@ -562,13 +651,15 @@ state.roomVersion = syncData.version;
   - 获取当前大厅可见的活跃房间列表。
   - 响应：`{ success: true, rooms: [...] }`
 - **`GET /api/room/:id`**
-  - 查询房间状态。
+  - 只返回 `state: { id, name, hasPassword, isTemporary }`，不返回成员、歌单或身份信息。
   - 若房间已删除返回 404：`{ success: false, code: 'ROOM_DELETED', message: '该房间已删除' }`
   - 若房间不存在返回 404：`{ success: false, code: 'ROOM_NOT_FOUND', message: '找不到该房间' }`
 - **`GET /api/search?keywords=...&limit=20`**
   - 搜索网易云音乐单曲。
-- **`GET /api/song/url?id=...&bitrate=320000`**
-  - 解析指定歌曲直链。
+- **`GET /api/lyric?id=...`**：使用搜索服务获取 `lyrics`（原文、翻译、罗马音及逐字字段）。
+- **`GET /api/playlist/detail?id=...`**：使用搜索服务获取 `playlist` 和标准化 `tracks`。
+- **`GET /api/import/preview?kind=playlist|album|song&input=<ID或链接>`**：解析歌单/专辑/单曲并返回封面与曲目，供前端勾选或核对后入队。输入非法返回 400，上游失败返回 502。
+- **`GET /api/download?id=...&br=320000`**：使用直链服务取得 `{ success, url, ... }`。`GET /api/song/url` 是同一接口的兼容路径。
 - **`GET /api/stream?id=...&bitrate=320000`**
   - HTTP Range 206 分段音频反向流代理（支持断点续传与直链降级容灾）。
 
@@ -588,30 +679,4 @@ state.roomVersion = syncData.version;
 
 ## 十五、自动化测试套件说明
 
-项目配备了 8 套自动化测试脚本，全面覆盖从单元逻辑、SQLite 底层持久化到并发网络竞态的全链路验证：
-
-```bash
-# 1. 验证 SQLite 数据库持久化：长期房间写入、临时房间排他、歌单与状态落盘、重启恢复、删除清理与 Token 鉴权生命周期
-node tests/test_sqlite_storage.js
-
-# 2. 验证 5 大架构增强：锚点时钟、缓冲起播对齐、竞态版本号、SQLite 持久化落盘与密码哈希加固
-node tests/test_architectural_enhancements.js
-
-# 3. 验证管理后台专属入口 (/admin/:secretPath) 解析、默认路径 (/admin/admin)、鉴权防护与动态路径热生效
-node tests/test_admin_route.js
-
-# 4. 验证房间密码机制、房主删除、错误类型精准区分、超时清理等全部逻辑 (12项全通)
-node tests/test_passwords_and_deletion.js
-
-# 5. 验证浏览器指纹计算、恒定不变性与断线重连身份认领
-node tests/test_fingerprint.js
-
-# 6. 验证本地存储分流与服务端零普通用户信息存储
-node tests/test_local_rooms_and_server_storage.js
-
-# 7. 验证三级角色权限、普通成员按钮隐藏与房间挂起恢复
-node tests/test_roles_and_rooms.js
-
-# 8. 验证管理后台隐蔽入口、Token 鉴权与配置热生效
-node tests/test_admin.js
-```
+运行 `npm test` 或 `npm run test:all` 执行隔离的离线回归测试。`tests/test_guest_rooms.js` 使用独立服务进程和临时 SQLite 库，验证会话、跨房改名、角色和恢复码轮换。`tests/test_playlist_import.js` 在音乐服务边界打桩，覆盖链接解析、导入预览、单曲确认、批量入队、非成员拒绝、歌单上限截断与直链失效上报/全房刷新（含 5 秒合并）；`tests/test_song_cache.js` 验证跨房间共享同一首歌、歌单只落库 ID、重启后按 ID 水合、刷新覆盖全局缓存、预取与切歌复用预取结果；`tests/test_music_providers.js` 用固定上游响应验证 EnhancedAPI / ChKSz 两种来源的搜索、直链、歌词、歌单与专辑映射，包括 `track/all` 补全。`npm run test:live` 是独立的外部音乐 API 冒烟测试，需要网络。

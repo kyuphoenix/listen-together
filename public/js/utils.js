@@ -36,7 +36,17 @@ export function showToast(message, type = 'info') {
   }, 3500);
 }
 
+export async function copyText(value, label) {
+  try {
+    await navigator.clipboard.writeText(value);
+    showToast(`${label}已复制`, 'success');
+  } catch {
+    window.prompt(`请手动复制${label}：`, value);
+  }
+}
+
 export function switchView(viewName) {
+  elements.userProfileArea.classList.toggle('hidden', viewName === 'admin');
   elements.lobbyView?.classList.add('hidden');
   elements.roomView?.classList.add('hidden');
   elements.adminView?.classList.add('hidden');

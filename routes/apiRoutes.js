@@ -4,13 +4,14 @@ const https = require('https');
 const router = express.Router();
 const neteaseService = require('../services/neteaseApi');
 const roomManager = require('../services/roomManager');
+const { parseImportInput, ImportInputError } = require('../services/musicLink');
 
 // 公开房间列表
 router.get('/rooms', (req, res) => {
   res.json({ success: true, rooms: roomManager.listRooms() });
 });
 
-// 获取房间全量状态
+// 公开预览只返回加入前所需的信息；完整状态仅通过房间频道发送给成员
 router.get('/room/:id', (req, res) => {
   const roomId = req.params.id ? req.params.id.toUpperCase() : '';
   const room = roomManager.getRoom(roomId);
@@ -20,7 +21,7 @@ router.get('/room/:id', (req, res) => {
     }
     return res.status(404).json({ success: false, message: '找不到该房间', code: 'ROOM_NOT_FOUND' });
   }
-  res.json({ success: true, state: roomManager.getRoomState(room) });
+  res.json({ success: true, state: { id: room.id, name: room.name, hasPassword: room.hasPassword, isTemporary: room.isTemporary } });
 });
 
 // 音乐搜索接口
@@ -30,28 +31,47 @@ router.get('/search', async (req, res) => {
   res.json(result);
 });
 
-// 获取音乐直链接口
-router.get('/song/url', async (req, res) => {
-  const { id, br } = req.query;
-  if (!id) return res.status(400).json({ success: false, message: '缺少歌曲ID' });
-  const result = await neteaseService.getSongUrl(id, br ? parseInt(br) : undefined);
-  res.json(result);
+const { validId } = require('../services/musicRecords');
+
+// 搜索、歌词和歌单共用资料来源；浏览器不能通过参数覆盖来源或密钥。
+for (const [path, operation] of [['/lyric', 'getLyrics'], ['/playlist/detail', 'getPlaylist']]) {
+  router.get(path, async (req, res) => {
+    if (!validId(req.query.id)) return res.status(400).json({ success: false, message: '请输入有效的网易云 ID' });
+    const result = await neteaseService[operation](req.query.id);
+    res.status(result.success ? 200 : 502).json(result);
+  });
+}
+
+// 歌单/专辑导入预览：链接只在这里解析，上游 ID 与密钥不返回给浏览器。
+router.get('/import/preview', async (req, res) => {
+  let parsed;
+  try { parsed = parseImportInput(req.query.input, req.query.kind); }
+  catch (error) {
+    if (!(error instanceof ImportInputError)) throw error;
+    return res.status(400).json({ success: false, message: error.message });
+  }
+  const result = await neteaseService.getImportSource(parsed.kind, parsed.id);
+  res.status(result.success ? 200 : 502).json(result);
+});
+
+// 下载直链与播放使用同一解析来源；维持早期 /song/url 客户端兼容。
+router.get(['/download', '/song/url'], async (req, res) => {
+  const { id } = req.query;
+  if (!validId(id)) return res.status(400).json({ success: false, message: '请输入有效的网易云歌曲 ID' });
+  const br = req.query.br ?? req.query.bitrate;
+  const result = await neteaseService.getSongUrl(id, br ? Number(br) : undefined);
+  res.set('Cache-Control', 'no-store').status(result.success ? 200 : 502).json(result);
 });
 
 // 高可用音频分段代理流（HTTP Range 206）
 router.get('/stream', async (req, res) => {
   try {
-    const { id, url: customUrl, br } = req.query;
-    let targetUrl = customUrl;
-
-    if (!targetUrl && id) {
-      const songInfo = await neteaseService.getSongUrl(id, br ? parseInt(br) : undefined);
-      targetUrl = songInfo.url;
-    }
-
-    if (!targetUrl) {
-      return res.status(404).send('Audio stream not found');
-    }
+    const { id } = req.query;
+    if (!validId(id)) return res.status(400).json({ success: false, message: '请输入有效的网易云歌曲 ID' });
+    const br = req.query.br ?? req.query.bitrate;
+    const songInfo = await neteaseService.getSongUrl(id, br ? Number(br) : undefined);
+    if (!songInfo.url) return res.status(502).json({ success: false, message: songInfo.message || '音频解析失败' });
+    const targetUrl = songInfo.url;
 
     const headers = {
       'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
@@ -61,15 +81,24 @@ router.get('/stream', async (req, res) => {
       headers['Range'] = req.headers.range;
     }
 
+    let activeRequest;
+    res.once('close', () => activeRequest?.destroy());
     const fetchStream = (streamUrl, redirectCount = 0) => {
+      if (res.destroyed) return;
       if (redirectCount > 5) {
         return res.status(502).send('Too many redirects');
       }
 
-      const client = streamUrl.startsWith('https') ? https : http;
-      const proxyReq = client.get(streamUrl, { headers }, (proxyRes) => {
-        if ([301, 302, 307, 308].includes(proxyRes.statusCode) && proxyRes.headers.location) {
-          return fetchStream(proxyRes.headers.location, redirectCount + 1);
+      const client = streamUrl.startsWith('https:') ? https : http;
+      const proxyReq = activeRequest = client.get(streamUrl, { headers }, (proxyRes) => {
+        if ([301, 302, 303, 307, 308].includes(proxyRes.statusCode) && proxyRes.headers.location) {
+          proxyRes.resume();
+          let next;
+          try { next = new URL(proxyRes.headers.location, streamUrl); } catch { /* invalid upstream Location */ }
+          if (!next || !['https:', 'http:'].includes(next.protocol) || next.username || next.password) {
+            return res.status(502).send('Invalid audio redirect');
+          }
+          return fetchStream(next.href, redirectCount + 1);
         }
 
         const responseHeaders = {
@@ -91,11 +120,11 @@ router.get('/stream', async (req, res) => {
         proxyRes.pipe(res);
       });
 
-      proxyReq.on('error', (err) => {
-        console.error('[StreamProxy] Fetch error:', err.message);
-        if (!res.headersSent) {
-          res.status(502).send('Stream fetch error: ' + err.message);
-        }
+      proxyReq.setTimeout(15000, () => proxyReq.destroy(new Error('Audio timeout')));
+      proxyReq.on('error', () => {
+        if (res.destroyed) return;
+        if (!res.headersSent) res.status(502).send('Stream fetch error');
+        else res.destroy();
       });
     };
 

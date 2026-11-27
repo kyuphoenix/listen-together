@@ -1,285 +1,219 @@
-/**
- * 一起听 (Listen Together) 前端主入口与路由调度器
- */
-
 import { state, elements } from './state.js';
 import { showToast, switchView, updateUrlRoom } from './utils.js';
-import { setupAudioPlayer, handlePlaybackSync } from './audioPlayer.js';
+import { setupAudioPlayer, handlePlaybackSync, applyRefreshedSongUrl, applyPrefetchedSongUrl, stopPrefetch } from './audioPlayer.js';
 import { setupSearchListeners } from './search.js';
-import { setupLobbyListeners, loadActiveRooms } from './lobby.js';
+import { setupImportListeners } from './importPlaylist.js';
+import { setupLobbyListeners, loadActiveRooms, renderActiveRooms } from './lobby.js';
 import { setupRoomListeners, renderRoomState, joinRoom } from './room.js';
 import { setupAdminListeners, checkAdminAuth } from './admin.js';
 import { removeJoinedRoom, removeCreatedRoom } from './localRooms.js';
+import { applyGuest, editNickname, initializeGuest, setupGuestListeners } from './guest.js';
+import { forgetRecoveryCode, receiveRecoveryCode, setupRecoveryListeners, updateRecoveryButton } from './recovery.js';
 
-function init() {
-  elements.headerUsername.textContent = state.username;
-  if (elements.headerFpBadge) {
-    elements.headerFpBadge.textContent = `FP: ${state.fingerprint.shortId}`;
-    elements.headerFpBadge.title = `浏览器指纹标识: ${state.userId}\n(硬件/GPU/分辨率恒定识别)`;
-  }
-  elements.createNickname.value = state.username;
-  elements.joinNickname.value = state.username;
+let publicReady;
+let pendingPasswordRoomId = null;
 
-  // 初始化 Socket.IO 客户端
+async function initPublic() {
+  // The handshake must carry the anonymous session cookie established by this request.
+  await initializeGuest();
   state.socket = io();
-
   setupSocketListeners();
+  setupGuestListeners();
+  setupRecoveryListeners();
   setupUIEventListeners();
   setupAudioPlayer();
   setupLobbyListeners();
   setupRoomListeners();
   setupSearchListeners();
-  setupAdminListeners();
-
-  window.addEventListener('popstate', handleRoute);
-  window.addEventListener('hashchange', handleRoute);
-  handleRoute();
+  setupImportListeners();
 }
 
-function normalizeClientPath(p) {
-  if (!p || typeof p !== 'string') return '';
-  return p.trim().replace(/^[#/]+/, '').replace(/[#/]+$/, '').toLowerCase();
-}
-
-/**
- * 客户端路径路由解析 (支持 /admin/:secretPath 专属管理入口)
- */
 async function handleRoute() {
-  const pathname = window.location.pathname || '/';
-  const hash = window.location.hash || '';
-  console.log('[Route] Current pathname:', pathname, 'hash:', hash);
-
-  let candidatePath = null;
-  if (pathname.startsWith('/admin/')) {
-    candidatePath = normalizeClientPath(pathname.slice(7));
-  } else if (hash.includes('admin')) {
-    candidatePath = normalizeClientPath(hash);
-    if (candidatePath.startsWith('admin/')) candidatePath = candidatePath.slice(6);
-  }
-
-  // 若访问了非空管理路径，向后端验证是否为部署者配置的管理后台入口
-  if (candidatePath) {
-    // 立即预先隐藏大厅视图，避免网络请求验证期间首屏闪烁大厅内容
+  const { pathname, hash, search } = window.location;
+  const adminPath = pathname.startsWith('/admin/') ? pathname.slice(7) :
+    (/^#\/?admin(?:\/|$)/.test(hash) ? hash.replace(/^#\/?(?:admin\/)?/, '') : '');
+  if (adminPath) {
     elements.lobbyView.classList.add('hidden');
     try {
-      const verifyRes = await fetch('/api/admin/verify-path', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ path: candidatePath })
+      const res = await fetch('/api/admin/verify-path', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ path: adminPath.replace(/\/+$/, '').toLowerCase() })
       });
-      const verifyData = await verifyRes.json();
-      if (verifyData.valid) {
+      if ((await res.json()).valid) {
+        if (elements.nicknameDialog.open) elements.cancelNicknameBtn.click();
         switchView('admin');
         checkAdminAuth();
         return;
       }
-    } catch (e) {
-      console.warn('[Route] verify-path error:', e);
-    }
+    } catch { /* Fall back to the public lobby. */ }
   }
 
-  // 前台公开业务路由
-  if (state.currentRoomId) {
-    switchView('room');
-  } else {
-    switchView('lobby');
-    const urlParams = new URLSearchParams(window.location.search);
-    const roomParam = urlParams.get('room');
-    if (roomParam) {
-      elements.joinRoomId.value = roomParam.toUpperCase();
-      joinRoom(roomParam.toUpperCase());
-    } else {
-      loadActiveRooms();
-    }
+  try {
+    publicReady ??= initPublic();
+    await publicReady;
+  } catch {
+    publicReady = null;
+    showToast('访客会话初始化失败，请刷新页面重试', 'error');
+    return;
+  }
+  if (state.currentRoomId) return switchView('room');
+  switchView('lobby');
+  loadActiveRooms();
+  const invitation = new URLSearchParams(search).get('room')?.trim().toUpperCase();
+  if (invitation) {
+    elements.joinRoomId.value = invitation;
+    joinRoom(invitation);
+  } else if (!state.username) {
+    editNickname();
   }
 }
 
-/**
- * 全局 Socket.IO 消息监听与分发
- */
+function resetSnapshot() {
+  state.roomVersion = 0;
+  state.roomState = null;
+  state.myRole = 'member';
+  state.pendingSeekTime = 0;
+  state.usingStreamProxy = false;
+  state.failedUrls.clear();
+  state.refreshAttempts.clear();
+  stopPrefetch();
+  elements.audioPlayer.pause();
+  elements.audioPlayer.removeAttribute('src');
+  elements.audioPlayer.removeAttribute('data-uid');
+  elements.audioPlayer.load();
+  elements.roomSettingsModal.classList.add('hidden');
+  elements.membersModal.classList.add('hidden');
+  if (elements.importDialog?.open) elements.importDialog.close();
+  elements.autoplayBanner.classList.add('hidden');
+  updateRecoveryButton();
+}
+
+function enterRoom(roomId) {
+  state.currentRoomId = roomId;
+  resetSnapshot();
+  elements.roomView.inert = true; // Wait for this room's fresh snapshot and role.
+  switchView('room');
+  updateUrlRoom(roomId);
+}
+
+function returnToLobby() {
+  state.currentRoomId = null;
+  pendingPasswordRoomId = null;
+  elements.passwordPromptModal.classList.add('hidden');
+  elements.recoveryDialog.close();
+  resetSnapshot();
+  updateUrlRoom(null);
+  switchView('lobby');
+  loadActiveRooms();
+}
+
 function setupSocketListeners() {
   const socket = state.socket;
-
   socket.on('connect', () => {
-    console.log('[Socket] Connected to server:', socket.id);
+    if (state.currentRoomId) joinRoom(state.currentRoomId);
   });
-
+  socket.on('connect_error', () => {
+    if (!socket.active) showToast('会话连接失败，请刷新页面重新连接', 'error');
+  });
+  socket.on('disconnect', (reason) => {
+    if (state.currentRoomId) {
+      resetSnapshot();
+      elements.roomView.inert = true;
+      showToast(reason === 'io server disconnect' ? '会话已断开，请刷新页面重新连接' : '连接已断开，重连后将重新加入房间');
+    }
+  });
+  socket.on('guest_updated', applyGuest);
   socket.on('joined_room_success', ({ roomId }) => {
-    state.currentRoomId = roomId;
-    switchView('room');
-    updateUrlRoom(roomId);
+    enterRoom(roomId);
     showToast(`成功加入房间 ${roomId}`, 'success');
   });
-
-  socket.on('created_room_success', ({ roomId }) => {
-    state.currentRoomId = roomId;
-    switchView('room');
-    updateUrlRoom(roomId);
+  socket.on('created_room_success', ({ roomId, recoveryCode }) => {
+    enterRoom(roomId);
+    receiveRecoveryCode(roomId, recoveryCode);
     showToast(`房间创建成功！房间号: ${roomId}`, 'success');
   });
-
-  socket.on('room_state', (roomState) => {
-    state.roomState = roomState;
-    renderRoomState(roomState);
+  socket.on('recovery_success', ({ roomId, recoveryCode }) => {
+    receiveRecoveryCode(roomId, recoveryCode);
+    joinRoom(roomId); // Recovery transfers ownership; it does not join the socket.
   });
-
-  socket.on('playback_sync', (syncData) => {
-    handlePlaybackSync(syncData);
+  socket.on('room_state', room => {
+    renderRoomState(room);
+    if (state.roomState) elements.roomView.inert = false;
   });
-
-  socket.on('song_changed', ({ currentIndex, currentSong }) => {
-    showToast(`🎵 开始播放：《${currentSong.name}》`, 'info');
-  });
-
-  socket.on('system_notice', ({ message }) => {
-    showToast(message, 'info');
-  });
-
+  socket.on('playback_sync', handlePlaybackSync);
+  socket.on('song_url_refreshed', applyRefreshedSongUrl);
+  socket.on('song_url_prefetched', applyPrefetchedSongUrl);
+  socket.on('rooms_updated', renderActiveRooms);
+  socket.on('song_changed', ({ currentSong }) => showToast(`🎵 开始播放：《${currentSong.name}》`));
+  socket.on('system_notice', ({ message }) => showToast(message));
   socket.on('error_message', ({ message, code, roomId }) => {
-    if (code === 'ROOM_DELETED') {
-      showToast(message || '该房间已删除', 'error');
-      if (roomId) {
-        removeJoinedRoom(roomId);
-        removeCreatedRoom(roomId);
-      }
-    } else if (code === 'ROOM_NOT_FOUND') {
-      showToast(message || '找不到该房间', 'error');
-      if (roomId) {
-        removeJoinedRoom(roomId);
-      }
-    } else {
-      showToast(message || '操作失败', 'error');
-    }
-  });
-
-  // 房间密码验证要求
-  socket.on('password_required', ({ message, code, roomId }) => {
-    pendingPasswordRoomId = roomId;
-    if (elements.passwordPromptModal) {
-      if (elements.pwdModalDesc) {
-        elements.pwdModalDesc.textContent = code === 'WRONG_PASSWORD'
-          ? `⚠️ 密码错误！请输入房间 ${roomId} 的正确密码：`
-          : `🔒 该房间设有访问密码，请输入密码进入房间 ${roomId}：`;
-      }
-      if (elements.promptRoomPassword) {
-        elements.promptRoomPassword.value = '';
-      }
-      elements.passwordPromptModal.classList.remove('hidden');
-      elements.promptRoomPassword?.focus();
-    }
-    if (code === 'WRONG_PASSWORD') {
-      showToast('房间密码错误，请重新输入', 'error');
-    }
-  });
-
-  // 房主彻底删除并解散房间通知
-  socket.on('room_deleted', ({ roomId, message }) => {
-    showToast(message || '房主已删除该房间', 'error');
-    if (roomId) {
+    if (roomId && (code === 'ROOM_DELETED' || code === 'ROOM_NOT_FOUND')) {
+      forgetRecoveryCode(roomId);
       removeCreatedRoom(roomId);
       removeJoinedRoom(roomId);
+      if (roomId === state.currentRoomId) returnToLobby();
     }
-    if (state.currentRoomId === roomId) {
-      state.currentRoomId = null;
-      state.roomState = null;
-      elements.audioPlayer.pause();
-      elements.audioPlayer.src = '';
-      updateUrlRoom(null);
-      switchView('lobby');
-      loadActiveRooms();
-    }
+    showToast(message || '操作失败', 'error');
   });
-
+  socket.on('password_required', ({ code, roomId }) => {
+    pendingPasswordRoomId = roomId;
+    elements.pwdModalDesc.textContent = code === 'WRONG_PASSWORD'
+      ? `密码错误！请输入房间 ${roomId} 的正确密码：`
+      : `该房间设有访问密码，请输入密码进入房间 ${roomId}：`;
+    elements.promptRoomPassword.value = '';
+    elements.passwordPromptModal.classList.remove('hidden');
+    elements.promptRoomPassword.focus();
+  });
+  socket.on('room_deleted', ({ roomId, message }) => {
+    forgetRecoveryCode(roomId);
+    removeCreatedRoom(roomId);
+    removeJoinedRoom(roomId);
+    if (state.currentRoomId === roomId) returnToLobby();
+    showToast(message || '房主已删除该房间', 'error');
+  });
   socket.on('room_dissolved', () => {
+    forgetRecoveryCode(state.currentRoomId);
+    returnToLobby();
     showToast('当前房间已被销毁或解散', 'error');
-    state.currentRoomId = null;
-    state.roomState = null;
-    elements.audioPlayer.pause();
-    elements.audioPlayer.src = '';
-    updateUrlRoom(null);
-    switchView('lobby');
-    loadActiveRooms();
   });
 }
 
-let pendingPasswordRoomId = null;
-
-/**
- * 顶部导航与公共 UI 交互
- */
 function setupUIEventListeners() {
-  // 密码验证弹窗事件
   const closePasswordModal = () => {
-    elements.passwordPromptModal?.classList.add('hidden');
+    elements.passwordPromptModal.classList.add('hidden');
+    if (pendingPasswordRoomId && pendingPasswordRoomId === state.currentRoomId) returnToLobby();
     pendingPasswordRoomId = null;
   };
-  elements.closePwdModalBtn?.addEventListener('click', closePasswordModal);
-  elements.cancelPromptPasswordBtn?.addEventListener('click', closePasswordModal);
-
-  elements.submitPromptPasswordBtn?.addEventListener('click', () => {
-    const pwd = elements.promptRoomPassword?.value.trim();
-    if (!pwd) {
-      return showToast('请输入房间密码', 'error');
-    }
-    if (pendingPasswordRoomId) {
-      joinRoom(pendingPasswordRoomId, pwd);
-      elements.passwordPromptModal?.classList.add('hidden');
-    }
+  elements.closePwdModalBtn.addEventListener('click', closePasswordModal);
+  elements.cancelPromptPasswordBtn.addEventListener('click', closePasswordModal);
+  elements.submitPromptPasswordBtn.addEventListener('click', () => {
+    const pwd = elements.promptRoomPassword.value.trim();
+    if (!pwd) return showToast('请输入房间密码', 'error');
+    if (pendingPasswordRoomId) joinRoom(pendingPasswordRoomId, pwd);
+    pendingPasswordRoomId = null;
+    elements.promptRoomPassword.value = '';
+    elements.passwordPromptModal.classList.add('hidden');
   });
-
-  elements.promptRoomPassword?.addEventListener('keydown', (e) => {
-    if (e.key === 'Enter') {
-      elements.submitPromptPasswordBtn?.click();
-    }
+  elements.promptRoomPassword.addEventListener('keydown', e => {
+    if (e.key === 'Enter') elements.submitPromptPasswordBtn.click();
   });
-  // 退出房间
   elements.leaveRoomBtn.addEventListener('click', () => {
-    if (state.currentRoomId) {
-      state.socket.emit('leave_room', {
-        roomId: state.currentRoomId,
-        username: state.username,
-        userId: state.userId
-      });
-      state.currentRoomId = null;
-      state.roomState = null;
-      elements.audioPlayer.pause();
-      elements.audioPlayer.src = '';
-      updateUrlRoom(null);
-      switchView('lobby');
-      loadActiveRooms();
-      showToast('已退出当前房间', 'info');
-    }
+    if (!state.currentRoomId) return;
+    if (state.socket.connected) state.socket.emit('leave_room', { roomId: state.currentRoomId });
+    returnToLobby();
   });
+}
 
-  // 点击 Logo 返回大厅
+function init() {
+  setupAdminListeners();
   elements.brandLogo.addEventListener('click', () => {
-    if (window.location.pathname.startsWith('/admin')) {
-      window.location.href = '/';
-    } else {
-      if (window.location.hash) {
-        window.location.hash = '';
-      }
-      switchView('lobby');
-    }
+    if (!elements.adminView.classList.contains('hidden')) window.location.assign('/');
+    else if (state.currentRoomId) elements.leaveRoomBtn.click();
+    else if (state.socket) returnToLobby();
   });
-
-  // 修改昵称
-  elements.userProfileArea.addEventListener('click', () => {
-    const newName = prompt('输入新昵称：', state.username);
-    if (newName && newName.trim()) {
-      state.username = newName.trim().substring(0, 12);
-      localStorage.setItem('listen_username', state.username);
-      elements.headerUsername.textContent = state.username;
-      elements.createNickname.value = state.username;
-      elements.joinNickname.value = state.username;
-      showToast(`昵称已更新为: ${state.username}`, 'success');
-    }
-  });
+  window.addEventListener('popstate', handleRoute);
+  handleRoute();
 }
 
-// 页面加载完成执行（兼容 DOMContentLoaded 已触发与未触发两种时序）
-if (document.readyState === 'loading') {
-  document.addEventListener('DOMContentLoaded', init);
-} else {
-  init();
-}
+if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init);
+else init();

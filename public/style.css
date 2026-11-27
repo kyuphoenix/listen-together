@@ -118,27 +118,22 @@ body {
   border-color: var(--primary);
 }
 
-.user-profile-text {
-  display: flex;
-  flex-direction: column;
-  line-height: 1.2;
-}
+.user-profile { color: var(--text-main); }
 
 .user-name {
   font-weight: 500;
   color: var(--text-main);
 }
 
-.user-fp-badge {
-  font-size: 10px;
-  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-  color: #93c5fd;
-  background: rgba(59, 130, 246, 0.15);
-  padding: 1px 6px;
-  border-radius: var(--radius-full);
-  margin-top: 2px;
-  display: inline-block;
+dialog.modal-card {
+  margin: auto;
+  width: min(440px, 92vw);
+  color: var(--text-main);
 }
+dialog::backdrop { background: rgba(0, 0, 0, 0.7); }
+#nicknameError { color: #fca5a5; }
+.recovery-form { margin-top: 16px; }
+.recovery-form summary { cursor: pointer; margin-bottom: 8px; }
 
 /* 通用按钮 */
 .btn {
@@ -205,6 +200,12 @@ body {
 
 .btn-block {
   width: 100%;
+}
+
+.btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+  box-shadow: none;
 }
 
 /* 玻璃拟态卡片 */
@@ -899,6 +900,156 @@ input[type="text"]:focus, input[type="search"]:focus {
 .hint-text {
   font-size: 12px;
   color: var(--text-dim);
+}
+
+/* 歌单导入 */
+.playlist-import-actions {
+  display: flex;
+  gap: 8px;
+  flex-shrink: 0;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+
+dialog.import-dialog {
+  width: min(680px, 94vw);
+  max-width: min(680px, 94vw);
+}
+
+.import-input-row {
+  display: flex;
+  gap: 10px;
+}
+
+.import-input-row input {
+  flex: 1;
+  min-width: 0;
+}
+
+#importError {
+  min-height: 18px;
+  margin: 6px 0 0;
+  font-size: 13px;
+  color: #fca5a5;
+}
+
+.import-head {
+  display: flex;
+  gap: 16px;
+  align-items: center;
+  margin-bottom: 12px;
+}
+
+.import-cover {
+  width: 88px;
+  height: 88px;
+  border-radius: var(--radius-md);
+  object-fit: cover;
+  flex-shrink: 0;
+  background: rgba(255, 255, 255, 0.06);
+}
+
+.import-head-info {
+  flex: 1;
+  min-width: 0;
+}
+
+.import-name {
+  font-size: 16px;
+  font-weight: 700;
+  margin-bottom: 4px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.import-meta {
+  font-size: 12px;
+  color: var(--text-muted);
+  margin-bottom: 8px;
+}
+
+.import-select-row {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+}
+
+.import-select-all {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.import-tracks {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 46vh;
+  overflow-y: auto;
+  padding-right: 4px;
+}
+
+.import-track {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 10px;
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius-md);
+  background: rgba(255, 255, 255, 0.02);
+  cursor: pointer;
+  font-size: 13px;
+}
+
+.import-track:hover {
+  background: rgba(255, 255, 255, 0.06);
+}
+
+.import-track.checked {
+  border-color: rgba(59, 130, 246, 0.45);
+  background: rgba(59, 130, 246, 0.1);
+}
+
+.import-track-index {
+  width: 26px;
+  color: var(--text-dim);
+  text-align: right;
+  flex-shrink: 0;
+}
+
+.import-track-info {
+  flex: 1;
+  min-width: 0;
+}
+
+.import-track-name {
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.import-track-artist {
+  font-size: 12px;
+  color: var(--text-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.import-track-meta {
+  font-size: 12px;
+  color: var(--text-dim);
+  flex-shrink: 0;
+}
+
+.import-footer {
+  display: flex;
+  justify-content: flex-end;
+  gap: 10px;
+  margin-top: 16px;
 }
 
 .playlist-items {

@@ -37,6 +37,7 @@ class DatabaseService {
         is_visible INTEGER NOT NULL DEFAULT 1,
         bitrate INTEGER NOT NULL DEFAULT 320000,
         password_hash TEXT,
+        recovery_code_hash TEXT,
         has_password INTEGER NOT NULL DEFAULT 0,
         version INTEGER NOT NULL DEFAULT 1,
         saved_state TEXT,
@@ -53,11 +54,44 @@ class DatabaseService {
       );
     `);
 
+    // 3. 全局歌曲缓存（元数据 + 封面）与按码率缓存的音频直链
+    //    所有房间共享同一条歌曲数据，房间歌单只保存歌曲 ID 引用。
+    this.db.exec(`
+      CREATE TABLE IF NOT EXISTS songs (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL DEFAULT '',
+        artists TEXT NOT NULL DEFAULT '',
+        album TEXT NOT NULL DEFAULT '',
+        cover TEXT NOT NULL DEFAULT '',
+        duration INTEGER NOT NULL DEFAULT 0,
+        fee INTEGER,
+        updated_at INTEGER NOT NULL
+      );
+    `);
+    this.db.exec(`
+      CREATE TABLE IF NOT EXISTS song_urls (
+        id TEXT NOT NULL,
+        br INTEGER NOT NULL,
+        payload TEXT NOT NULL,
+        resolved_at INTEGER NOT NULL,
+        PRIMARY KEY (id, br)
+      );
+    `);
+
     // 预编译常用语句
     this.stmtSelectRooms = this.db.prepare('SELECT * FROM rooms ORDER BY created_at ASC');
     this.stmtDeleteRoom = this.db.prepare('DELETE FROM rooms WHERE id = ?');
     this.stmtCountRooms = this.db.prepare('SELECT count(*) as count FROM rooms');
     this.stmtClearRooms = this.db.prepare('DELETE FROM rooms');
+
+    this.stmtIssueRecoveryCode = this.db.prepare(`
+      UPDATE rooms SET recovery_code_hash = ?, updated_at = ?
+      WHERE id = ? AND recovery_code_hash IS NULL
+    `);
+    this.stmtRecoverOwner = this.db.prepare(`
+      UPDATE rooms SET recovery_code_hash = ?, owner_user_id = ?, admin_user_ids = ?, version = ?, updated_at = ?
+      WHERE id = ? AND recovery_code_hash = ?
+    `);
 
     this.stmtUpsertRoom = this.db.prepare(`
       INSERT INTO rooms (
@@ -69,7 +103,8 @@ class DatabaseService {
       ) ON CONFLICT(id) DO UPDATE SET
         name = excluded.name,
         last_joined_at = excluded.last_joined_at,
-        owner_user_id = excluded.owner_user_id,
+        -- Only the recovery CAS may replace an established owner.
+        owner_user_id = COALESCE(rooms.owner_user_id, excluded.owner_user_id),
         admin_user_ids = excluded.admin_user_ids,
         playlist = excluded.playlist,
         current_index = excluded.current_index,
@@ -93,6 +128,27 @@ class DatabaseService {
     this.stmtDeleteToken = this.db.prepare('DELETE FROM admin_tokens WHERE token = ?');
     this.stmtClearTokens = this.db.prepare('DELETE FROM admin_tokens');
     this.stmtCleanExpiredTokens = this.db.prepare('DELETE FROM admin_tokens WHERE expires_at <= ?');
+
+    // 歌曲缓存语句
+    this.stmtUpsertSong = this.db.prepare(`
+      INSERT INTO songs (id, name, artists, album, cover, duration, fee, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(id) DO UPDATE SET
+        name = excluded.name, artists = excluded.artists, album = excluded.album,
+        cover = excluded.cover, duration = excluded.duration, fee = excluded.fee,
+        updated_at = excluded.updated_at
+    `);
+    this.stmtSelectSong = this.db.prepare('SELECT * FROM songs WHERE id = ?');
+    this.stmtUpsertSongUrl = this.db.prepare(`
+      INSERT INTO song_urls (id, br, payload, resolved_at)
+      VALUES (?, ?, ?, ?)
+      ON CONFLICT(id, br) DO UPDATE SET
+        payload = excluded.payload, resolved_at = excluded.resolved_at
+    `);
+    this.stmtSelectSongUrl = this.db.prepare('SELECT * FROM song_urls WHERE id = ? AND br = ?');
+    this.stmtPruneSongUrls = this.db.prepare('DELETE FROM song_urls WHERE resolved_at < ?');
+    this.stmtClearSongs = this.db.prepare('DELETE FROM songs');
+    this.stmtClearSongUrls = this.db.prepare('DELETE FROM song_urls');
   }
 
   // ================= 房间存储相关方法 =================
@@ -182,6 +238,17 @@ class DatabaseService {
     } catch (e) {
       console.error('[DatabaseService] Failed to save persistent rooms:', e.message);
     }
+  }
+
+  // These operations must report SQLite failures to the caller, unlike periodic snapshots.
+  issueRecoveryCode(roomId, hash) {
+    return this.stmtIssueRecoveryCode.run(hash, Date.now(), roomId).changes === 1;
+  }
+
+  recoverOwner(roomId, oldHash, newHash, ownerUserId, adminUserIds, version) {
+    return this.stmtRecoverOwner.run(
+      newHash, ownerUserId, JSON.stringify([...adminUserIds]), version, Date.now(), roomId, oldHash
+    ).changes === 1;
   }
 
   /**
@@ -287,6 +354,98 @@ class DatabaseService {
       this.stmtClearTokens.run();
     } catch (e) {
       console.error('[DatabaseService] Failed to clear tokens:', e.message);
+    }
+  }
+
+  // ================= 歌曲缓存相关方法 =================
+
+  getSong(id) {
+    try {
+      const row = this.stmtSelectSong.get(String(id));
+      return row ? this.mapSongRow(row) : null;
+    } catch (e) {
+      console.error('[DatabaseService] Failed to get song:', e.message);
+      return null;
+    }
+  }
+
+  getSongs(ids) {
+    const list = [...new Set(ids.map(String))];
+    const result = new Map();
+    for (let i = 0; i < list.length; i += 200) {
+      const chunk = list.slice(i, i + 200);
+      if (chunk.length === 0) continue;
+      try {
+        const rows = this.db
+          .prepare(`SELECT * FROM songs WHERE id IN (${chunk.map(() => '?').join(',')})`)
+          .all(...chunk);
+        for (const row of rows) result.set(row.id, this.mapSongRow(row));
+      } catch (e) {
+        console.error('[DatabaseService] Failed to get songs:', e.message);
+      }
+    }
+    return result;
+  }
+
+  mapSongRow(row) {
+    return {
+      id: row.id,
+      name: row.name || '',
+      artists: row.artists || '',
+      album: row.album || '',
+      cover: row.cover || '',
+      duration: row.duration || 0,
+      ...(typeof row.fee === 'number' ? { fee: row.fee } : {}),
+      updatedAt: row.updated_at
+    };
+  }
+
+  saveSong(song) {
+    try {
+      this.stmtUpsertSong.run(
+        String(song.id), song.name || '', song.artists || '', song.album || '',
+        song.cover || '', Math.max(0, Math.round(song.duration || 0)),
+        typeof song.fee === 'number' ? song.fee : null, Date.now()
+      );
+    } catch (e) {
+      console.error('[DatabaseService] Failed to save song:', e.message);
+    }
+  }
+
+  getSongAudio(id, br) {
+    try {
+      const row = this.stmtSelectSongUrl.get(String(id), Number(br));
+      if (!row) return null;
+      return { payload: JSON.parse(row.payload), resolvedAt: row.resolved_at };
+    } catch (e) {
+      console.error('[DatabaseService] Failed to get song url:', e.message);
+      return null;
+    }
+  }
+
+  saveSongAudio(id, br, payload, resolvedAt = Date.now()) {
+    try {
+      this.stmtUpsertSongUrl.run(String(id), Number(br), JSON.stringify(payload), resolvedAt);
+    } catch (e) {
+      console.error('[DatabaseService] Failed to save song url:', e.message);
+    }
+  }
+
+  pruneSongAudios(before) {
+    try {
+      return this.stmtPruneSongUrls.run(before).changes;
+    } catch (e) {
+      console.error('[DatabaseService] Failed to prune song urls:', e.message);
+      return 0;
+    }
+  }
+
+  clearSongs() {
+    try {
+      this.stmtClearSongUrls.run();
+      this.stmtClearSongs.run();
+    } catch (e) {
+      console.error('[DatabaseService] Failed to clear songs:', e.message);
     }
   }
 

@@ -5,6 +5,109 @@
 import { state, elements } from './state.js';
 import { formatTime, escapeHtml, showToast } from './utils.js';
 
+// Keep only the redacted server snapshot; null means it is not safe to save yet.
+let savedApi = null;
+
+function clearCredentialDrafts() {
+  elements.cfgCookie.value = '';
+  elements.cfgClearCookie.checked = false;
+  elements.cfgChkszApiKey.value = '';
+  elements.cfgClearChkszApiKey.checked = false;
+}
+
+function providerSelection() {
+  const searchProvider = elements.cfgSearchProvider.value;
+  const downloadProvider = elements.cfgDownloadProvider.value;
+  return {
+    searchProvider, downloadProvider,
+    usesEnhanced: searchProvider === 'enhanced' || downloadProvider === 'enhanced',
+    usesChksz: searchProvider === 'chksz' || downloadProvider === 'chksz'
+  };
+}
+
+function updateProviderFields() {
+  const { usesEnhanced, usesChksz, downloadProvider } = providerSelection();
+  elements.cfgEnhancedSection.hidden = !usesEnhanced;
+  elements.cfgChkszSection.hidden = !usesChksz;
+  elements.cfgUnblockGroup.classList.toggle('hidden', downloadProvider !== 'enhanced');
+  elements.cfgClearChkszGroup.hidden = usesChksz || !savedApi?.hasChkszApiKey;
+  elements.cfgChkszApiKey.required = usesChksz && !savedApi?.hasChkszApiKey;
+
+  if (!usesEnhanced) {
+    elements.cfgCookie.value = '';
+    elements.cfgClearCookie.checked = false;
+    elements.cfgCustomApi.value = savedApi?.address || '';
+  }
+  if (downloadProvider !== 'enhanced') elements.cfgEnableUnblock.checked = savedApi?.enableUnblockMatch ?? true;
+  if (!usesChksz) elements.cfgChkszApiKey.value = '';
+  if (elements.cfgClearChkszGroup.hidden) elements.cfgClearChkszApiKey.checked = false;
+}
+
+function resetConfigState() {
+  clearCredentialDrafts();
+  savedApi = null;
+  elements.cfgClearChkszGroup.hidden = true;
+  elements.cfgChkszApiKeyStatus.textContent = '配置状态未知';
+  elements.cfgCookieStatus.textContent = '配置状态未知';
+  elements.saveConfigBtn.disabled = true;
+}
+
+function endAdminSession() {
+  resetConfigState();
+  state.adminToken = null;
+  localStorage.removeItem('admin_token');
+  sessionStorage.removeItem('admin_token');
+  for (const input of [elements.adminPasswordInput, elements.oldAdminPwd, elements.newAdminPwd, elements.confirmNewAdminPwd]) {
+    input.value = '';
+  }
+  elements.adminDashboardBox.classList.add('hidden');
+  elements.adminLoginBox.classList.remove('hidden');
+}
+
+function upstreamOrigin(address) {
+  if (!address) return ''; // Built-in SDK
+  const url = new URL(address);
+  const loopback = /^(localhost|127\.\d+\.\d+\.\d+|\[::1\])$/.test(url.hostname);
+  if ((url.protocol !== 'https:' && !(url.protocol === 'http:' && loopback)) ||
+      url.username || url.password || url.search || url.hash) {
+    throw new Error('Unsafe upstream address');
+  }
+  return url.origin;
+}
+
+function applyApiSnapshot(api) {
+  resetConfigState();
+  if (typeof api?.hasCookie !== 'boolean' || typeof api.hasChkszApiKey !== 'boolean') {
+    const message = '未获取到凭据配置状态，无法保存。请检查服务端版本并刷新。';
+    elements.cfgCookieStatus.textContent = message;
+    elements.cfgChkszApiKeyStatus.textContent = message;
+    return;
+  }
+  const address = api.customApiUrl || '';
+  let origin = null;
+  try {
+    origin = upstreamOrigin(address);
+    elements.cfgCustomApi.value = address;
+  } catch {
+    // Do not display a legacy address that might contain credentials.
+    elements.cfgCustomApi.value = '';
+  }
+  savedApi = {
+    hasCookie: api.hasCookie, origin, address: elements.cfgCustomApi.value,
+    hasChkszApiKey: api.hasChkszApiKey, enableUnblockMatch: api.enableUnblockMatch !== false
+  };
+  elements.cfgSearchProvider.value = api.searchProvider || 'enhanced';
+  elements.cfgDownloadProvider.value = api.downloadProvider || 'enhanced';
+  elements.cfgPreferBitrate.value = api.preferBitrate || 320000;
+  elements.cfgEnableUnblock.checked = savedApi.enableUnblockMatch;
+  elements.cfgChkszBaseUrl.value = api.chkszBaseUrl || 'https://api.chksz.com';
+  elements.cfgChkszApiKeyStatus.textContent = api.hasChkszApiKey ? '已配置' : '未配置';
+  updateProviderFields();
+  elements.cfgCookieStatus.textContent = api.hasCookie ? '已配置（未验证登录状态）' : '未配置';
+  if (origin === null) elements.cfgCookieStatus.textContent += '；旧上游地址不安全，未显示。请重新指定地址或留空使用 SDK。';
+  elements.saveConfigBtn.disabled = false;
+}
+
 export function setupAdminListeners() {
   elements.adminLoginBtn.addEventListener('click', performAdminLogin);
   elements.adminPasswordInput.addEventListener('keydown', (e) => {
@@ -12,17 +115,13 @@ export function setupAdminListeners() {
   });
 
   elements.adminLogoutBtn.addEventListener('click', () => {
+    const token = state.adminToken;
+    endAdminSession();
     fetch('/api/admin/logout', {
       method: 'POST',
-      headers: { 'Authorization': `Bearer ${state.adminToken}` }
-    }).finally(() => {
-      state.adminToken = null;
-      localStorage.removeItem('admin_token');
-      sessionStorage.removeItem('admin_token');
-      elements.adminDashboardBox.classList.add('hidden');
-      elements.adminLoginBox.classList.remove('hidden');
-      showToast('管理员已安全退出', 'info');
-    });
+      headers: { 'Authorization': `Bearer ${token}` }
+    }).then(() => showToast('管理员已退出', 'info'))
+      .catch(() => showToast('本地已退出，未能通知服务器', 'error'));
   });
 
   document.querySelectorAll('.admin-tab-btn').forEach(btn => {
@@ -41,19 +140,47 @@ export function setupAdminListeners() {
     });
   });
 
+  for (const select of [elements.cfgSearchProvider, elements.cfgDownloadProvider]) {
+    select.addEventListener('change', updateProviderFields);
+  }
+
   elements.saveConfigBtn.addEventListener('click', async () => {
+    if (!savedApi || elements.saveConfigBtn.disabled) return;
+    const { searchProvider, downloadProvider, usesEnhanced, usesChksz } = providerSelection();
+    const api = { searchProvider, downloadProvider, preferBitrate: Number(elements.cfgPreferBitrate.value) };
+    if (downloadProvider === 'enhanced') api.enableUnblockMatch = elements.cfgEnableUnblock.checked;
+    if (usesEnhanced) {
+      const cookie = elements.cfgCookie.value.trim();
+      const clearCookie = elements.cfgClearCookie.checked;
+      if (cookie && clearCookie) return showToast('不能同时替换和清除 Cookie，请重新选择。', 'error');
+      api.customApiUrl = elements.cfgCustomApi.value.trim();
+      let origin;
+      try {
+        origin = upstreamOrigin(api.customApiUrl);
+      } catch {
+        return showToast('请使用可信 HTTPS 或本机回环地址，不含账号、密码、查询参数或片段。', 'error');
+      }
+      if (savedApi.hasCookie && origin !== savedApi.origin && !cookie && !clearCookie) {
+        return showToast('上游源已改变，请重新输入共享 Cookie 或勾选清除后保存。', 'error');
+      }
+      if (cookie) api.cookie = cookie;
+      if (clearCookie) api.clearCookie = true;
+    }
+    if (usesChksz) {
+      const key = elements.cfgChkszApiKey.value.trim();
+      if (!key && !savedApi.hasChkszApiKey) return showToast('使用 Chksz 服务须填写 API Key。', 'error');
+      if (key) api.chkszApiKey = key;
+    } else if (savedApi.hasChkszApiKey && elements.cfgClearChkszApiKey.checked) {
+      api.clearChkszApiKey = true;
+    }
+    clearCredentialDrafts();
     let newAdminPath = elements.cfgAdminPath ? elements.cfgAdminPath.value.trim().replace(/^[#/]+/, '').replace(/[#/]+$/, '') : '';
     if (newAdminPath.startsWith('admin/')) {
       newAdminPath = newAdminPath.slice(6).replace(/^[#/]+/, '').replace(/[#/]+$/, '');
     }
     const payload = {
       adminPath: newAdminPath || 'admin',
-      api: {
-        preferBitrate: parseInt(elements.cfgPreferBitrate.value),
-        enableUnblockMatch: elements.cfgEnableUnblock.checked,
-        cookie: elements.cfgCookie.value.trim(),
-        customApiUrl: elements.cfgCustomApi.value.trim()
-      },
+      api,
       room: {
         defaultRoomName: elements.cfgDefaultRoomName.value.trim() || '🎵 默认音乐大厅',
         maxPlaylistLength: parseInt(elements.cfgMaxPlaylist.value) || 100,
@@ -61,6 +188,8 @@ export function setupAdminListeners() {
       }
     };
 
+    const token = state.adminToken;
+    elements.saveConfigBtn.disabled = true;
     try {
       const res = await adminFetch('/api/admin/config', {
         method: 'POST',
@@ -68,16 +197,22 @@ export function setupAdminListeners() {
         body: JSON.stringify(payload)
       });
       const data = await res.json();
-      if (data.success) {
-        showToast('系统配置已成功保存并即时生效', 'success');
-        if (newAdminPath) {
-          window.location.href = '/admin/' + newAdminPath;
-        }
+      if (token !== state.adminToken) return;
+      if (res.ok && data.success) {
+        applyApiSnapshot(data.config?.api);
+        showToast('系统配置已保存', 'success');
+        const path = '/admin/' + encodeURIComponent(payload.adminPath);
+        if (window.location.pathname !== path) window.location.href = path;
       } else {
-        showToast(`保存失败: ${data.message}`, 'error');
+        showToast('保存失败，请核对配置后重试。', 'error');
       }
-    } catch (e) {
-      showToast('保存配置网络异常', 'error');
+    } catch {
+      if (state.adminToken === token) {
+        resetConfigState();
+        showToast('保存结果未知，请刷新核对配置。', 'error');
+      }
+    } finally {
+      if (state.adminToken === token) elements.saveConfigBtn.disabled = !savedApi;
     }
   });
 
@@ -118,13 +253,9 @@ export async function adminFetch(url, options = {}) {
   const headers = options.headers || {};
   headers['Authorization'] = `Bearer ${state.adminToken}`;
   options.headers = headers;
-  const res = await fetch(url, options);
-  if (res.status === 401) {
-    state.adminToken = null;
-    localStorage.removeItem('admin_token');
-    sessionStorage.removeItem('admin_token');
-    elements.adminDashboardBox.classList.add('hidden');
-    elements.adminLoginBox.classList.remove('hidden');
+  const res = await fetch(url, { ...options, cache: 'no-store' });
+  if (res.status === 401 || res.status === 403) {
+    endAdminSession();
     showToast('登录鉴权已过期，请重新登录', 'error');
     throw new Error('Unauthorized');
   }
@@ -133,6 +264,8 @@ export async function adminFetch(url, options = {}) {
 
 export async function performAdminLogin() {
   const password = elements.adminPasswordInput.value.trim();
+  elements.adminPasswordInput.value = '';
+  clearCredentialDrafts();
   if (!password) return showToast('请输入管理员密码', 'error');
 
   try {
@@ -145,8 +278,6 @@ export async function performAdminLogin() {
     if (data.success && data.token) {
       state.adminToken = data.token;
       localStorage.setItem('admin_token', data.token);
-      sessionStorage.setItem('admin_token', data.token);
-      elements.adminPasswordInput.value = '';
       showToast('管理员身份验证成功！', 'success');
       checkAdminAuth();
     } else {
@@ -159,8 +290,7 @@ export async function performAdminLogin() {
 
 export async function checkAdminAuth() {
   if (!state.adminToken) {
-    elements.adminLoginBox.classList.remove('hidden');
-    elements.adminDashboardBox.classList.add('hidden');
+    endAdminSession();
     return;
   }
 
@@ -173,19 +303,16 @@ export async function checkAdminAuth() {
       elements.adminDashboardBox.classList.remove('hidden');
       loadAdminDashboardData();
     } else {
-      state.adminToken = null;
-      localStorage.removeItem('admin_token');
-      sessionStorage.removeItem('admin_token');
-      elements.adminLoginBox.classList.remove('hidden');
-      elements.adminDashboardBox.classList.add('hidden');
+      endAdminSession();
     }
   } catch (e) {
-    elements.adminLoginBox.classList.remove('hidden');
-    elements.adminDashboardBox.classList.add('hidden');
+    endAdminSession();
   }
 }
 
 export async function loadAdminDashboardData() {
+  const token = state.adminToken;
+  resetConfigState();
   try {
     const resStatus = await adminFetch('/api/admin/status');
     const dataStatus = await resStatus.json();
@@ -202,17 +329,16 @@ export async function loadAdminDashboardData() {
   } catch (e) {}
 
   try {
+    if (!token || token !== state.adminToken) return;
     const resCfg = await adminFetch('/api/admin/config');
     const dataCfg = await resCfg.json();
-    if (dataCfg.success && dataCfg.config) {
+    if (token !== state.adminToken) return;
+    if (resCfg.ok && dataCfg.success && dataCfg.config) {
       const cfg = dataCfg.config;
       if (elements.cfgAdminPath) {
         elements.cfgAdminPath.value = cfg.adminPath || 'admin';
       }
-      elements.cfgPreferBitrate.value = cfg.api?.preferBitrate || 320000;
-      elements.cfgEnableUnblock.checked = cfg.api?.enableUnblockMatch !== false;
-      elements.cfgCookie.value = cfg.api?.cookie || '';
-      elements.cfgCustomApi.value = cfg.api?.customApiUrl || '';
+      applyApiSnapshot(cfg.api);
       elements.cfgDefaultRoomName.value = cfg.room?.defaultRoomName || '🎵 默认音乐大厅';
       elements.cfgMaxPlaylist.value = cfg.room?.maxPlaylistLength || 100;
       if (elements.cfgMaxInactiveDays) {

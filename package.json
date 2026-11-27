@@ -6,8 +6,9 @@
   "type": "commonjs",
   "scripts": {
     "start": "node server.js",
-    "test": "node tests/test_sqlite_storage.js",
-    "test:all": "node tests/test_sqlite_storage.js ; node tests/test_architectural_enhancements.js ; node tests/test_admin_route.js ; node tests/test_passwords_and_deletion.js ; node tests/test_fingerprint.js ; node tests/test_local_rooms_and_server_storage.js"
+    "test": "node tests/run.js",
+    "test:all": "node tests/run.js",
+    "test:live": "node tests/run.js --live"
   },
   "keywords": [
     "music",

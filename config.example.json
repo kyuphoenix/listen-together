@@ -4,9 +4,10 @@
   "adminPasswordHash": null,
   "adminPath": "admin",
   "api": {
+    "searchProvider": "enhanced",
+    "downloadProvider": "enhanced",
     "preferBitrate": 320000,
     "enableUnblockMatch": true,
-    "cookie": "",
     "customApiUrl": ""
   },
   "room": {

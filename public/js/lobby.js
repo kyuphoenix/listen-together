@@ -6,6 +6,7 @@ import { state, elements } from './state.js';
 import { escapeHtml, showToast } from './utils.js';
 import { unlockAudio } from './audioPlayer.js';
 import { joinRoom } from './room.js';
+import { requireNickname } from './guest.js';
 import { renderLocalRooms, clearAllJoinedRooms } from './localRooms.js';
 
 export async function loadActiveRooms() {
@@ -42,7 +43,7 @@ export function renderActiveRooms(rooms) {
         <span class="room-card-id">${r.id}</span>
       </div>
       <div class="room-card-body">
-        <img class="room-card-playing-cover" src="${r.currentSong?.cover || 'https://images.unsplash.com/photo-1511671782779-c97d3d27a1d4?w=100&auto=format&fit=crop'}" alt="cover">
+        <img class="room-card-playing-cover" src="${escapeHtml(r.currentSong?.cover) || 'https://images.unsplash.com/photo-1511671782779-c97d3d27a1d4?w=100&auto=format&fit=crop'}" alt="cover">
         <div class="room-card-song-info">
           <div class="room-card-song-name">${r.currentSong ? escapeHtml(r.currentSong.name) : '暂无播放歌曲'}</div>
           <div class="room-card-song-artist">${r.currentSong ? escapeHtml(r.currentSong.artists) : '歌单空闲中'}</div>
@@ -87,7 +88,6 @@ export function setupLobbyListeners() {
 
   // 创建房间
   elements.createRoomBtn.addEventListener('click', () => {
-    const nickname = elements.createNickname.value.trim();
     const roomName = elements.createRoomName.value.trim();
     const isTemporary = elements.createRoomType.value === 'true';
     const isVisible = elements.createRoomVisible.value === 'true';
@@ -99,38 +99,23 @@ export function setupLobbyListeners() {
       return showToast('请为房间设置访问密码，或取消勾选密码保护', 'error');
     }
 
-    if (nickname) {
-      state.username = nickname;
-      localStorage.setItem('listen_username', nickname);
-      elements.headerUsername.textContent = nickname;
-    }
-
     unlockAudio();
-    state.socket.emit('create_room', {
+    requireNickname(() => state.socket.emit('create_room', {
       roomName: roomName || undefined,
-      username: state.username,
-      userId: state.userId,
       isTemporary,
       isVisible,
       bitrate,
       password: password || undefined
-    });
+    }));
   });
 
   // 加入已有房间
   elements.joinRoomBtn.addEventListener('click', () => {
     const roomId = elements.joinRoomId.value.trim().toUpperCase();
-    const nickname = elements.joinNickname.value.trim();
     const password = elements.joinRoomPassword?.value.trim() || undefined;
 
     if (!roomId) {
       return showToast('请输入有效的6位房间号', 'error');
-    }
-
-    if (nickname) {
-      state.username = nickname;
-      localStorage.setItem('listen_username', nickname);
-      elements.headerUsername.textContent = nickname;
     }
 
     unlockAudio();

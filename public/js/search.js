@@ -22,7 +22,8 @@ export async function performSearch() {
     const res = await fetch(`/api/search?keywords=${encodeURIComponent(keywords)}&limit=25`);
     const data = await res.json();
 
-    if (!data.success || !data.songs || data.songs.length === 0) {
+    if (!data.success) throw new Error(data.message || '音乐服务请求失败');
+    if (!data.songs || data.songs.length === 0) {
       container.innerHTML = `
         <div class="empty-state">
           <span class="empty-icon">🧐</span>
@@ -37,7 +38,7 @@ export async function performSearch() {
     container.innerHTML = `
       <div class="empty-state">
         <span class="empty-icon">❌</span>
-        <p>搜索服务异常，请稍后再试: ${err.message}</p>
+        <p>搜索服务异常，请稍后再试: ${escapeHtml(err.message)}</p>
       </div>
     `;
   }
@@ -52,7 +53,7 @@ export function renderSearchResults(songs) {
     item.className = 'search-result-item';
 
     item.innerHTML = `
-      <img class="playlist-item-cover" src="${song.cover || 'https://images.unsplash.com/photo-1511671782779-c97d3d27a1d4?w=100&auto=format&fit=crop'}" alt="cover">
+      <img class="playlist-item-cover" src="${escapeHtml(song.cover) || 'https://images.unsplash.com/photo-1511671782779-c97d3d27a1d4?w=100&auto=format&fit=crop'}" alt="cover">
       <div class="playlist-item-info">
         <div class="playlist-item-name">
           ${escapeHtml(song.name)}
@@ -60,7 +61,7 @@ export function renderSearchResults(songs) {
         </div>
         <div class="playlist-item-artist">${escapeHtml(song.artists)} · 《${escapeHtml(song.album)}》</div>
       </div>
-      <div class="playlist-item-meta">${formatTime(song.duration)}</div>
+      <div class="playlist-item-meta">${song.duration ? formatTime(song.duration) : '—'}</div>
       <button class="btn btn-secondary btn-sm add-song-btn">➕ 添加</button>
     `;
 
@@ -72,8 +73,7 @@ export function renderSearchResults(songs) {
 
       state.socket.emit('add_to_playlist', {
         roomId: state.currentRoomId,
-        song,
-        username: state.username
+        song
       }, (resp) => {
         if (resp && resp.success) {
           addBtn.textContent = '已添加 ✓';

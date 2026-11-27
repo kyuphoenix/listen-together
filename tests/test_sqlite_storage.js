@@ -1,6 +1,6 @@
+require('./harness'); // Check isolated paths before importing SQLite or config.
 const assert = require('assert');
 const fs = require('fs');
-const path = require('path');
 const db = require('../services/db');
 const roomManager = require('../services/roomManager');
 const configService = require('../services/configService');
@@ -25,11 +25,11 @@ async function runSqliteTests() {
     isTemporary: false,
     bitrate: 999000,
     password: 'rock_password_123'
-  }, 'socket_host_1', 'user_host_1');
+  }, 'socket_host_1', 'guest_host_1');
 
   const tempRoom = roomManager.createRoom('临时聊天室', '小绿', {
     isTemporary: true
-  }, 'socket_temp_1', 'user_temp_1');
+  }, 'socket_temp_1', 'guest_temp_1');
 
   // 检查 SQLite 数据
   const roomsInDb = db.getPersistentRooms();
@@ -39,7 +39,7 @@ async function runSqliteTests() {
   assert.strictEqual(dbRoom1.name, '摇滚派对');
   assert.strictEqual(dbRoom1.bitrate, 999000);
   assert.strictEqual(dbRoom1.hasPassword, true);
-  assert.strictEqual(dbRoom1.ownerUserId, 'user_host_1');
+  assert.strictEqual(dbRoom1.ownerUserId, 'guest_host_1');
   assert.ok(dbRoom1.passwordHash, '数据库应存储 SHA-256 密码哈希');
   console.log('✔ 长期房间成功持久化至 SQLite，密码哈希安全存储');
 
@@ -72,7 +72,12 @@ async function runSqliteTests() {
   assert.strictEqual(updatedDbRoom.playlist.length, 2, '歌单应成功同步保存 2 首歌曲');
   assert.strictEqual(updatedDbRoom.currentIndex, 0);
   assert.strictEqual(updatedDbRoom.anchorSeconds, 45);
-  assert.strictEqual(updatedDbRoom.playlist[0].name, '晴天');
+  // 房间歌单只持久化歌曲 ID 引用，元数据统一存进全局歌曲表。
+  assert.deepStrictEqual(updatedDbRoom.playlist.map(item => item.id), ['10001', '10002']);
+  assert.strictEqual(updatedDbRoom.playlist[0].name, undefined, '歌单不应重复存储歌曲元数据');
+  const cachedSong = db.getSong('10001');
+  assert.strictEqual(cachedSong.name, '晴天');
+  assert.strictEqual(cachedSong.artists, '周杰伦');
   console.log('✔ 房间歌单、播放索引与进度锚点成功实时同步落盘至 SQLite');
 
   // 4. 模拟服务重启与恢复
@@ -93,9 +98,9 @@ async function runSqliteTests() {
 
   // 5. 验证房主删除房间时从 SQLite 数据库彻底清除
   console.log('\n--- 5. 验证房主删除房间时从 SQLite 数据库彻底清除 ---');
-  // 房主重连加入房间 (免密认证加入)
-  await roomManager.addMember(restoredRoom.id, 'socket_host_1', '小红', 'user_host_1');
-  const deleteResult = roomManager.deleteRoom(persistentRoom1.id, 'socket_host_1');
+  // 模拟握手已认证的同一访客以新 socket 重连；真实 Cookie 握手由集成测试覆盖。
+  await roomManager.addMember(restoredRoom.id, 'socket_reconnected', '小红', 'guest_host_1');
+  const deleteResult = roomManager.deleteRoom(persistentRoom1.id, 'socket_reconnected');
   assert.strictEqual(deleteResult, true);
   assert.strictEqual(roomManager.getRoom(persistentRoom1.id), null, '内存中房间已删除');
 
@@ -115,7 +120,7 @@ async function runSqliteTests() {
 
   // 6. 验证 Admin Token 在 SQLite 中的生命周期
   console.log('\n--- 6. 验证管理员 Token 会话在 SQLite 中的保存、验证与吊销 ---');
-  const { token, expiresAt } = configService.createToken();
+  const { token } = configService.createToken();
   assert.ok(token, '成功创建 Admin Token');
   assert.strictEqual(configService.validateToken(token), true, 'Token 校验通过');
 

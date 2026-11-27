@@ -52,7 +52,7 @@ export function renderPlaylist(playlist, currentIndex, canControl) {
     item.innerHTML = `
       ${reorderControlsHtml}
       <div class="playlist-item-index">${idx + 1}</div>
-      <img class="playlist-item-cover" src="${song.cover || 'https://images.unsplash.com/photo-1511671782779-c97d3d27a1d4?w=100&auto=format&fit=crop'}" alt="cover">
+      <img class="playlist-item-cover" src="${escapeHtml(song.cover) || 'https://images.unsplash.com/photo-1511671782779-c97d3d27a1d4?w=100&auto=format&fit=crop'}" alt="cover">
       <div class="playlist-item-info">
         <div class="playlist-item-name">
           ${escapeHtml(song.name)}
@@ -79,8 +79,7 @@ export function renderPlaylist(playlist, currentIndex, canControl) {
         unlockAudio();
         state.socket.emit('play_song_at', {
           roomId: state.currentRoomId,
-          index: idx,
-          username: state.username
+          index: idx
         });
       });
 
@@ -88,8 +87,7 @@ export function renderPlaylist(playlist, currentIndex, canControl) {
         e.stopPropagation();
         state.socket.emit('remove_song', {
           roomId: state.currentRoomId,
-          songUid: song.uid,
-          username: state.username
+          songUid: song.uid
         });
       });
 
@@ -133,7 +131,6 @@ export function reorderPlaylist(fromIndex, toIndex) {
   state.socket.emit('reorder_playlist', {
     roomId: state.currentRoomId,
     fromIndex,
-    toIndex,
-    username: state.username
+    toIndex
   });
 }
