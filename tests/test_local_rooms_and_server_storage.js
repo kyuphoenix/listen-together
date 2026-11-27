@@ -30,6 +30,35 @@ async function browserHistory() {
   return module.namespace;
 }
 
+async function browserAudioPlayer() {
+  const values = new Map();
+  const context = vm.createContext({ console, localStorage: {
+    getItem: key => values.get(key) ?? null,
+    setItem: (key, value) => values.set(key, String(value)), removeItem: key => values.delete(key)
+  } });
+  const file = path.join(__dirname, '../public/js/audioPlayer.js');
+  const module = new vm.SourceTextModule(fs.readFileSync(file, 'utf8'), { context, identifier: file });
+  const noop = () => {};
+  const fakeAudio = { volume: 0.8 };
+  const fakeSlider = { value: '0.8' };
+  const fakeIcon = { textContent: '🔊' };
+  const dependencies = {
+    './state.js': { state: {}, elements: { audioPlayer: fakeAudio, volumeSlider: fakeSlider, volumeIcon: fakeIcon } },
+    './utils.js': { formatTime: noop, showToast: noop },
+    './room.js': { joinRoom: noop },
+    './playlist.js': { renderPlaylist: noop },
+    './localRooms.js': { saveJoinedRoom: noop }
+  };
+  await module.link(name => {
+    const exports = dependencies[name] || {};
+    return new vm.SyntheticModule(Object.keys(exports), function () {
+      for (const [key, value] of Object.entries(exports)) this.setExport(key, value);
+    }, { context });
+  });
+  await module.evaluate();
+  return { ...module.namespace, fakeAudio, fakeSlider, fakeIcon, values };
+}
+
 async function test() {
   // These IDs are trusted room-manager fixtures, not client-supplied socket payloads.
   const room = roomManager.createRoom('隐私音乐室', '房主', { isTemporary: false, isVisible: false }, 's0', 'guest_owner');
@@ -64,6 +93,22 @@ async function test() {
   history.clearAllJoinedRooms();
   assert.equal(history.getLocalJoinedRooms().length, 0);
   assert.equal(history.getLocalCreatedRooms()[0].id, 'MINE00');
+
+  // 验证浏览器播放器音量记忆功能（持久化至 localStorage，进房恢复最后调整位置）
+  const audio = await browserAudioPlayer();
+  assert.equal(audio.getSavedVolume(), 0.8, '初始默认音量为 0.8');
+  audio.setVolume(0.35);
+  assert.equal(audio.fakeAudio.volume, 0.35);
+  assert.equal(audio.fakeSlider.value, '0.35');
+  assert.equal(audio.values.get(audio.VOLUME_STORAGE_KEY), '0.35');
+  assert.equal(audio.getSavedVolume(), 0.35);
+
+  // 模拟换房或重进房间时恢复最后一次调整的音量
+  audio.fakeAudio.volume = 1.0;
+  audio.fakeSlider.value = '1.0';
+  audio.restoreSavedVolume();
+  assert.equal(audio.fakeAudio.volume, 0.35);
+  assert.equal(audio.fakeSlider.value, '0.35');
 }
 
 test().catch(err => { console.error(err); process.exitCode = 1; }).finally(() => roomManager.stopGlobalClock());

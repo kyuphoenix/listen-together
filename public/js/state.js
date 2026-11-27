@@ -103,6 +103,7 @@ export const elements = {
   prevSongBtn: document.getElementById('prevSongBtn'),
   nextSongBtn: document.getElementById('nextSongBtn'),
   memberControlNotice: document.getElementById('memberControlNotice'),
+  volumeIcon: document.getElementById('volumeIcon'),
   volumeSlider: document.getElementById('volumeSlider'),
   streamUrlLink: document.getElementById('streamUrlLink'),
 

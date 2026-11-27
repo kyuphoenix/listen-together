@@ -98,9 +98,56 @@ export function applyRefreshedSongUrl({ songUid, url } = {}) {
   showToast(`《${song.name}》播放链接已刷新`, 'info');
 }
 
+export const VOLUME_STORAGE_KEY = 'listen_together_volume';
+
+export function getSavedVolume() {
+  try {
+    const saved = localStorage.getItem(VOLUME_STORAGE_KEY);
+    if (saved !== null) {
+      const parsed = parseFloat(saved);
+      if (!isNaN(parsed) && parsed >= 0 && parsed <= 1) {
+        return parsed;
+      }
+    }
+  } catch {}
+  return 0.8;
+}
+
+export function updateVolumeIcon(vol) {
+  if (!elements.volumeIcon) return;
+  if (vol === 0) {
+    elements.volumeIcon.textContent = '🔇';
+  } else if (vol < 0.5) {
+    elements.volumeIcon.textContent = '🔉';
+  } else {
+    elements.volumeIcon.textContent = '🔊';
+  }
+}
+
+export function setVolume(vol, save = true) {
+  const clamped = Math.max(0, Math.min(1, isNaN(vol) ? 0.8 : vol));
+  if (elements.audioPlayer) {
+    elements.audioPlayer.volume = clamped;
+  }
+  if (elements.volumeSlider) {
+    elements.volumeSlider.value = String(clamped);
+  }
+  updateVolumeIcon(clamped);
+  if (save) {
+    try {
+      localStorage.setItem(VOLUME_STORAGE_KEY, String(clamped));
+    } catch {}
+  }
+}
+
+export function restoreSavedVolume() {
+  const vol = getSavedVolume();
+  setVolume(vol, false);
+}
+
 export function setupAudioPlayer() {
   const audio = elements.audioPlayer;
-  audio.volume = parseFloat(elements.volumeSlider.value);
+  restoreSavedVolume();
 
   // 1. 本地平滑推进进度（依赖原生 timeupdate，无需依赖每秒 WebSocket 全量推送）
   audio.addEventListener('timeupdate', () => {
@@ -190,10 +237,26 @@ export function setupAudioPlayer() {
     }, 600);
   });
 
-  // 音量滑动调节
-  elements.volumeSlider.addEventListener('input', (e) => {
+  // 音量滑动调节与记忆保存
+  elements.volumeSlider?.addEventListener('input', (e) => {
     const val = parseFloat(e.target.value);
-    elements.audioPlayer.volume = val;
+    setVolume(val, true);
+  });
+  elements.volumeSlider?.addEventListener('change', (e) => {
+    const val = parseFloat(e.target.value);
+    setVolume(val, true);
+  });
+
+  // 点击喇叭图标静音/恢复音量
+  let lastNonZeroVolume = getSavedVolume() || 0.8;
+  elements.volumeIcon?.addEventListener('click', () => {
+    const current = elements.audioPlayer?.volume ?? 0.8;
+    if (current > 0) {
+      lastNonZeroVolume = current;
+      setVolume(0, true);
+    } else {
+      setVolume(lastNonZeroVolume || 0.8, true);
+    }
   });
 
   // 自动播放横幅开启声音按钮

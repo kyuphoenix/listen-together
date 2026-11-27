@@ -1,6 +1,6 @@
 import { state, elements } from './state.js';
 import { showToast, switchView, updateUrlRoom } from './utils.js';
-import { setupAudioPlayer, handlePlaybackSync, applyRefreshedSongUrl, applyPrefetchedSongUrl, stopPrefetch } from './audioPlayer.js';
+import { setupAudioPlayer, restoreSavedVolume, handlePlaybackSync, applyRefreshedSongUrl, applyPrefetchedSongUrl, stopPrefetch } from './audioPlayer.js';
 import { setupSearchListeners } from './search.js';
 import { setupImportListeners } from './importPlaylist.js';
 import { setupLobbyListeners, loadActiveRooms, renderActiveRooms } from './lobby.js';
@@ -91,6 +91,7 @@ function resetSnapshot() {
 function enterRoom(roomId) {
   state.currentRoomId = roomId;
   resetSnapshot();
+  restoreSavedVolume();
   elements.roomView.inert = true; // Wait for this room's fresh snapshot and role.
   switchView('room');
   updateUrlRoom(roomId);
