@@ -11,3 +11,7 @@ data/*.db-shm
 # Private Chksz API key and atomic-write staging files (including custom CONFIG_PATH).
 *.chksz-key
 *.chksz-key.*.tmp
+
+# 本机运行配置（含管理员哈希、API 地址等），首次运行自动生成；只提交 config.example.json
+config.json
+config.json.*

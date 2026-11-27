@@ -29,7 +29,8 @@
 
 ```
 ├── server.js                          # 应用启动入口、Socket.IO 初始化与路由装配
-├── config.json                        # 系统持久化配置文件（API、房间、管理员哈希等参数）
+├── config.json                        # 本机运行配置（API、房间、管理员哈希等），首次运行自动生成，不纳入版本控制
+├── config.example.json                # 配置模版（唯一提交到仓库的配置示例）
 │
 ├── data/                              # 运行时持久化关键状态数据目录
 │   └── listen.db                      # SQLite 数据库文件 (长期房间元数据、歌单、锚点播放状态、管理员活跃 Token)
@@ -552,7 +553,13 @@ GET /api/import/preview?kind=song&input=186016
 - **纯正路径支持**：完全摒弃旧版 `/#` 锚点路由，采用标准 HTTP 路径解析与前端路由协同。
 
 ### 2. 配置文件说明 (`config.json` 与 `config.example.json`)
-项目根目录提供一份带有规范默认值的配置模版 [config.example.json](file:///d:/Downloads/工具/一起听/config.example.json)：
+`config.json` 是本机运行配置，**已加入 `.gitignore`，不纳入版本控制**：仓库里只保留 [config.example.json](file:///d:/Downloads/工具/一起听/config.example.json)。首次启动时若 `config.json` 不存在，服务会按内置默认值自动生成并落盘，因此新克隆的仓库无需手工创建也能直接运行；需要定制时复制模版再改：
+
+```bash
+cp config.example.json config.json
+```
+
+模版内容：
 ```json
 {
   "_comment": "一起听 (Listen Together) 示例配置文件。部署时可复制为 config.json 并根据需要修改。",
