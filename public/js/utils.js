@@ -4,6 +4,21 @@
 
 import { elements } from './state.js';
 
+export function formatBitrateLevel(bitrate) {
+  if (typeof bitrate === 'string') {
+    const s = bitrate.trim().toLowerCase();
+    if (s === 'hires') return 'Hi-Res(hires)';
+    if (s === 'lossless') return '无损(lossless)';
+    if (s === 'exhigh') return '极高(exhigh)';
+    if (s === 'standard') return '标准(standard)';
+  }
+  const br = Number(bitrate) || 320000;
+  if (br >= 1999000) return 'Hi-Res(hires)';
+  if (br > 320000) return '无损(lossless)';
+  if (br > 128000) return '极高(exhigh)';
+  return '标准(standard)';
+}
+
 export function formatTime(seconds) {
   if (isNaN(seconds) || seconds < 0) return '00:00';
   const mins = Math.floor(seconds / 60);
@@ -87,4 +102,42 @@ export function formatRelativeTime(timestamp) {
   if (diffSec < 86400) return `${Math.floor(diffSec / 3600)} 小时前`;
   if (diffSec < 2592000) return `${Math.floor(diffSec / 86400)} 天前`;
   return new Date(timestamp).toLocaleDateString();
+}
+
+/**
+ * 解析并格式化歌曲实际音质徽标
+ */
+export function formatQualityBadge(bitrate, mediaType) {
+  const levelStr = typeof bitrate === 'string' ? bitrate.trim().toLowerCase() : '';
+  const br = Number(bitrate) || (levelStr === 'hires' ? 1999000 : levelStr === 'lossless' ? 999000 : levelStr === 'exhigh' ? 320000 : levelStr === 'standard' ? 128000 : 0);
+  const type = String(mediaType || '').toLowerCase();
+  if (levelStr === 'hires' || br >= 1999000 || type === 'hr' || type === 'hires') {
+    return {
+      text: 'Hi-Res',
+      className: 'quality-hires',
+      title: `Hi-Res 无损品质 (${br ? Math.round(br / 1000) + 'k' : '24bit'}${type ? ' ' + type : ''})`
+    };
+  }
+  if (levelStr === 'lossless' || br > 320000 || type === 'flac') {
+    return {
+      text: '无损 FLAC',
+      className: 'quality-lossless',
+      title: `无损品质 (${br ? Math.round(br / 1000) + 'k' : 'FLAC'})`
+    };
+  }
+  if (levelStr === 'exhigh' || br > 128000 || br === 320000) {
+    return {
+      text: '极高 320K',
+      className: 'quality-exhigh',
+      title: `极高品质 (${Math.round(br / 1000)}k MP3)`
+    };
+  }
+  if (levelStr === 'standard' || br > 0) {
+    return {
+      text: '标准 128K',
+      className: 'quality-standard',
+      title: `标准品质 (${Math.round(br / 1000)}k)`
+    };
+  }
+  return null;
 }

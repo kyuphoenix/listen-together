@@ -156,7 +156,12 @@ async function main() {
       assert.equal((await request('/api/guest', ownerCookie, { username })).status, 400);
     }
     const forged = { username: 'payload-name', userId: 'shared-client-id' };
-    await expectError(owner, 'create_room', { roomName: 'Unnamed', ...forged });
+    // 未设置昵称时创建房间不再强制要求设置，而是自动生成代号
+    const [unnamedCreated, unnamedState] = await emitFor(owner, 'create_room', {
+      roomName: 'Unnamed', ...forged
+    }, 'created_room_success', 'room_state');
+    assert.match(unnamedState.members.find(m => m.socketId === owner.id)?.username, /^听友_[A-Z0-9]{4}$/);
+    await emitFor(owner, 'leave_room', {});
     await rename(ownerCookie, 'River');
     const [created, firstState] = await emitFor(owner, 'create_room', {
       roomName: 'Persistent', isTemporary: false, ...forged
@@ -169,14 +174,18 @@ async function main() {
     assert.ok(!JSON.stringify(firstState).includes(recoveryCode), 'Creation code leaked in room_state');
 
     const other = await connect(otherCookie);
-    await expectError(other, 'join_room', { roomId, ...forged });
+    // 未设置昵称时加入房间自动生成代号
+    const autoJoined = await join(other, roomId, forged);
+    assert.match(autoJoined.members.find(m => m.socketId === other.id)?.username, /^听友_[A-Z0-9]{4}$/);
     // Same nickname is not the same guest. Even identical legacy identity
     // payloads must not displace the first socket or inherit its ownership.
-    await rename(otherCookie, 'River');
-    const joined = await join(other, roomId, forged);
-    assertMember(joined, owner, 'River', 'owner');
-    assertMember(joined, other, 'River', 'member');
-    assert.ok(!JSON.stringify(joined).includes(recoveryCode));
+    const [renamedState] = await Promise.all([
+      event(other, 'room_state', s => s.members.some(m => m.socketId === other.id && m.username === 'River')),
+      rename(otherCookie, 'River')
+    ]);
+    assertMember(renamedState, owner, 'River', 'owner');
+    assertMember(renamedState, other, 'River', 'member');
+    assert.ok(!JSON.stringify(renamedState).includes(recoveryCode));
     assert.deepEqual(await json(`/api/room/${roomId}`), {
       success: true, state: { id: roomId, name: 'Persistent', hasPassword: false, isTemporary: false }
     });

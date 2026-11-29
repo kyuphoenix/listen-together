@@ -42,17 +42,37 @@ export function renderPlaylist(playlist, currentIndex, canControl) {
       </div>
     ` : '';
 
-    const actionsHtml = canControl ? `
-      <div class="playlist-item-actions">
-        ${!isPlaying ? `<button class="action-icon-btn play-this-btn" title="播放此歌曲">▶</button>` : ''}
-        <button class="action-icon-btn remove-btn" title="移出歌单">✕</button>
-      </div>
-    ` : '';
+    const isMySong = Boolean(
+      (song.addedByUserId && state.userId && song.addedByUserId === state.userId) ||
+      (song.addedBy && state.username && song.addedBy === state.username)
+    );
+
+    let actionsHtml = '';
+    if (canControl) {
+      actionsHtml = `
+        <div class="playlist-item-actions">
+          ${!isPlaying ? `<button class="action-icon-btn play-this-btn" title="播放此歌曲">▶</button>` : ''}
+          <button class="action-icon-btn remove-btn" title="移出歌单">✕</button>
+        </div>
+      `;
+    } else if (isMySong) {
+      actionsHtml = `
+        <div class="playlist-item-actions">
+          <button class="action-icon-btn remove-btn" title="移出我添加的歌曲（无需投票）">✕</button>
+        </div>
+      `;
+    } else {
+      actionsHtml = `
+        <div class="playlist-item-actions">
+          <button class="action-icon-btn remove-btn vote-remove-btn" title="发起投票移出此歌曲">✕</button>
+        </div>
+      `;
+    }
 
     item.innerHTML = `
       ${reorderControlsHtml}
       <div class="playlist-item-index">${idx + 1}</div>
-      <img class="playlist-item-cover" src="${escapeHtml(song.cover) || 'https://images.unsplash.com/photo-1511671782779-c97d3d27a1d4?w=100&auto=format&fit=crop'}" alt="cover">
+      <img class="playlist-item-cover" src="${escapeHtml(song.cover) || 'https://images.unsplash.com/photo-1511671782779-c97d3d27a1d4?w=100&auto=format&fit=crop'}" alt="cover" onerror="this.onerror=null;this.src='https://images.unsplash.com/photo-1511671782779-c97d3d27a1d4?w=100&auto=format&fit=crop';">
       <div class="playlist-item-info">
         <div class="playlist-item-name">
           ${escapeHtml(song.name)}
@@ -63,17 +83,25 @@ export function renderPlaylist(playlist, currentIndex, canControl) {
       ${actionsHtml}
     `;
 
+    item.querySelector('.remove-btn')?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      if (canControl || isMySong) {
+        state.socket.emit('remove_song', {
+          roomId: state.currentRoomId,
+          songUid: song.uid
+        });
+      } else {
+        if (confirm(`是否发起全员投票移出歌曲《${song.name}》？\n投票通过率达标后将自动从歌单移出。`)) {
+          state.socket.emit('initiate_vote', {
+            roomId: state.currentRoomId,
+            type: 'remove_song',
+            songUid: song.uid
+          });
+        }
+      }
+    });
+
     if (canControl) {
-      item.querySelector('.move-up')?.addEventListener('click', (e) => {
-        e.stopPropagation();
-        if (idx > 0) reorderPlaylist(idx, idx - 1);
-      });
-
-      item.querySelector('.move-down')?.addEventListener('click', (e) => {
-        e.stopPropagation();
-        if (idx < playlist.length - 1) reorderPlaylist(idx, idx + 1);
-      });
-
       item.querySelector('.play-this-btn')?.addEventListener('click', (e) => {
         e.stopPropagation();
         unlockAudio();
@@ -83,12 +111,14 @@ export function renderPlaylist(playlist, currentIndex, canControl) {
         });
       });
 
-      item.querySelector('.remove-btn')?.addEventListener('click', (e) => {
+      item.querySelector('.move-up')?.addEventListener('click', (e) => {
         e.stopPropagation();
-        state.socket.emit('remove_song', {
-          roomId: state.currentRoomId,
-          songUid: song.uid
-        });
+        if (idx > 0) reorderPlaylist(idx, idx - 1);
+      });
+
+      item.querySelector('.move-down')?.addEventListener('click', (e) => {
+        e.stopPropagation();
+        if (idx < playlist.length - 1) reorderPlaylist(idx, idx + 1);
       });
 
       // HTML5 Drag and Drop 排序

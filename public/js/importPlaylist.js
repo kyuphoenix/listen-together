@@ -201,6 +201,12 @@ function addSelected() {
   });
 }
 
+export function importByKindAndId(kind, id) {
+  openImportDialog(kind);
+  elements.importInput.value = String(id);
+  parseImport();
+}
+
 export function setupImportListeners() {
   elements.importPlaylistBtn?.addEventListener('click', () => openImportDialog('playlist'));
   elements.importAlbumBtn?.addEventListener('click', () => openImportDialog('album'));

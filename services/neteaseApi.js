@@ -15,24 +15,60 @@ function failure(error, message) {
   return { success: false, message: error instanceof chksz.ChkszError ? error.message : message };
 }
 
+const QUALITY_LEVELS = { standard: 128000, exhigh: 320000, lossless: 999000, hires: 1999000 };
+function normalizeBitrateAndLevel(val, defaultBr = 320000) {
+  if (typeof val === 'string') {
+    const s = val.trim().toLowerCase();
+    if (QUALITY_LEVELS[s]) return { level: s, bitrate: QUALITY_LEVELS[s] };
+    const n = parseInt(s, 10);
+    if (!isNaN(n) && n > 0) return { level: n > 999000 ? 'hires' : (n > 320000 ? 'lossless' : (n > 128000 ? 'exhigh' : 'standard')), bitrate: n };
+  }
+  if (typeof val === 'number' && val > 0) {
+    return { level: val > 999000 ? 'hires' : (val > 320000 ? 'lossless' : (val > 128000 ? 'exhigh' : 'standard')), bitrate: val };
+  }
+  return { level: 'exhigh', bitrate: defaultBr };
+}
+
 class NeteaseService {
   getApiConfig() { return configService.getRawConfig().api || {}; }
 
-  async searchSongs(keywords, limit = 20, page = 1) {
+  async search(keywords, limit = 20, page = 1, type = 'song') {
     if (typeof keywords !== 'string' || !keywords.trim()) {
       return { success: false, message: '搜索关键词不能为空', songs: [] };
     }
     if (!validId(limit) || !validId(page) || !Number.isSafeInteger((page - 1) * limit)) {
       return { success: false, message: '搜索分页参数无效', songs: [] };
     }
+    const cleanType = ['song', 'album', 'artist'].includes(type) ? type : 'song';
+    const cfg = this.getApiConfig();
+    if (cfg.searchProvider === 'chksz' && cleanType !== 'song') {
+      return { success: false, message: '当前搜索服务为 Chksz，不支持搜索专辑或歌手', songs: [], albums: [], artists: [] };
+    }
     try {
-      const cfg = this.getApiConfig();
-      const result = await provider(cfg.searchProvider).search(cfg, keywords.trim(), Number(limit), (page - 1) * limit);
-      // 搜索结果顺带写入全局歌曲缓存，后续房间按 ID 就能取到名称与封面。
-      songStore.upsertMany(result.songs);
+      const activeProvider = provider(cfg.searchProvider);
+      const result = await activeProvider.search(cfg, keywords.trim(), Number(limit), (page - 1) * limit, cleanType);
+      if (Array.isArray(result.songs)) {
+        songStore.upsertMany(result.songs);
+      }
       return { success: true, ...result };
     } catch (error) {
       return { ...failure(error, '搜索失败，请检查音乐服务配置或稍后重试'), songs: [] };
+    }
+  }
+
+  async searchSongs(keywords, limit = 20, page = 1) {
+    return this.search(keywords, limit, page, 'song');
+  }
+
+  async getArtistTopSongs(id) {
+    if (!validId(id)) return { success: false, message: '歌手 ID 无效' };
+    try {
+      const cfg = this.getApiConfig();
+      const result = await enhanced.artistTopSongs(cfg, id);
+      songStore.upsertMany(result.songs);
+      return { success: true, ...result };
+    } catch (error) {
+      return failure(error, '获取歌手热门歌曲失败，请检查音乐服务配置或稍后重试');
     }
   }
 
@@ -41,7 +77,7 @@ class NeteaseService {
     if (!validId(songId)) return { success: false, message: '歌曲 ID 无效' };
     try {
       const cfg = this.getApiConfig();
-      const bitrate = br ?? cfg.preferBitrate ?? 320000;
+      const { level, bitrate } = normalizeBitrateAndLevel(br ?? cfg.preferLevel ?? cfg.preferBitrate ?? 320000);
       if (!options.force) {
         const cached = songStore.getAudio(songId, bitrate);
         if (cached?.url) return { success: true, ...cached, cached: true };

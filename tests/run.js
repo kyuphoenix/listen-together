@@ -6,9 +6,10 @@ const path = require('node:path');
 
 const offline = [
   'test_sqlite_storage', 'test_admin', 'test_admin_route',
-  'test_passwords_and_deletion', 'test_roles_and_rooms', 'test_server',
+  'test_passwords_and_deletion', 'test_roles_and_rooms', 'test_voting_and_playmode', 'test_server',
   'test_architectural_enhancements', 'test_local_rooms_and_server_storage',
-  'test_guest_rooms', 'test_upstream_cookie', 'test_music_providers', 'test_playlist_import', 'test_song_cache'
+  'test_guest_rooms', 'test_upstream_cookie', 'test_music_providers', 'test_playlist_import', 'test_song_cache',
+  'test_transition_buffer', 'test_lyrics'
 ];
 const live = process.argv[2] === '--live';
 const selected = live ? ['test_music_live'] : process.argv.slice(2);
@@ -20,7 +21,7 @@ for (const suite of selected.length ? selected : offline) {
     // These offline integration suites intercept the upstream, not the music service.
     const realMusic = live || ['test_upstream_cookie', 'test_music_providers'].includes(suite);
     const args = realMusic ? [] : ['--require', path.join(__dirname, 'offline-music.js')];
-    if (suite === 'test_local_rooms_and_server_storage') args.push('--experimental-vm-modules');
+    if (suite === 'test_local_rooms_and_server_storage' || suite === 'test_lyrics') args.push('--experimental-vm-modules');
     const result = spawnSync(process.execPath, [...args, path.join(__dirname, `${suite}.js`)], {
       cwd: path.join(__dirname, '..'), stdio: 'inherit', timeout: live ? 60000 : 45000,
       killSignal: 'SIGKILL',

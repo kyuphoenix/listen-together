@@ -7,6 +7,7 @@ export const state = {
   currentRoomId: null,
   roomState: null,
   username: '',
+  userId: null,
   myRole: 'member', // 'owner' | 'admin' | 'member'
   audioUnlocked: false,
   isSeekingLocally: false,
@@ -16,8 +17,11 @@ export const state = {
   failedUrls: new Set(), // 本地已失效的直链（`songUid|url`），用于上报去重与刷新换源
   refreshAttempts: new Map(), // 每首歌最多自动刷新几次直链，避免上游持续异常时无限重试
   prefetch: null, // { uid, audio } 下一首的预缓冲句柄
+  bufferedReadySongUid: null, // 已上报缓冲就绪的曲目 UID，防止重复上报
   anchorSeconds: 0,
   anchorTimestamp: 0,
+  serverTimeOffset: 0, // 本地与服务端系统时间差 (Date.now() - serverTime)
+  scheduledPlayTimer: null, // 切歌未来锚点缓冲倒计时的定时器句柄
   roomVersion: 0,
   adminToken: localStorage.getItem('admin_token') || sessionStorage.getItem('admin_token') || null
 };
@@ -39,10 +43,20 @@ export const elements = {
 
   // 大厅视图
   lobbyView: document.getElementById('lobbyView'),
+  createRoomModal: document.getElementById('createRoomModal'),
+  openCreateRoomModalBtn: document.getElementById('openCreateRoomModalBtn'),
+  closeCreateRoomModalBtn: document.getElementById('closeCreateRoomModalBtn'),
+  joinRoomModal: document.getElementById('joinRoomModal'),
+  openJoinRoomModalBtn: document.getElementById('openJoinRoomModalBtn'),
+  closeJoinRoomModalBtn: document.getElementById('closeJoinRoomModalBtn'),
+  randomRoomHeroBtn: document.getElementById('randomRoomHeroBtn'),
   createRoomName: document.getElementById('createRoomName'),
   createRoomType: document.getElementById('createRoomType'),
   createRoomVisible: document.getElementById('createRoomVisible'),
   createRoomBitrate: document.getElementById('createRoomBitrate'),
+  createRoomPlayMode: document.getElementById('createRoomPlayMode'),
+  createRoomVoteThreshold: document.getElementById('createRoomVoteThreshold'),
+  createRoomVoteThresholdVal: document.getElementById('createRoomVoteThresholdVal'),
   createRoomNeedPwd: document.getElementById('createRoomNeedPwd'),
   createRoomPwdGroup: document.getElementById('createRoomPwdGroup'),
   createRoomPassword: document.getElementById('createRoomPassword'),
@@ -77,6 +91,7 @@ export const elements = {
   roomTypeBadge: document.getElementById('roomTypeBadge'),
   roomVisibleBadge: document.getElementById('roomVisibleBadge'),
   roomBitrateBadge: document.getElementById('roomBitrateBadge'),
+  roomPlayModeBadge: document.getElementById('roomPlayModeBadge'),
   syncStatusBadge: document.getElementById('syncStatusBadge'),
   openMembersBtn: document.getElementById('openMembersBtn'),
   memberCountLabel: document.getElementById('memberCountLabel'),
@@ -88,11 +103,28 @@ export const elements = {
 
   // 播放器组件
   audioPlayer: document.getElementById('audioPlayer'),
+  vinylWrapper: document.getElementById('vinylWrapper'),
   vinylDisc: document.getElementById('vinylDisc'),
   playerCover: document.getElementById('playerCover'),
+  fullLyricsView: document.getElementById('fullLyricsView'),
+  closeLyricsBtn: document.getElementById('closeLyricsBtn'),
+  lyricsHeaderTitle: document.getElementById('lyricsHeaderTitle'),
+  lyricsHeaderArtist: document.getElementById('lyricsHeaderArtist'),
+  lyricsScrollContainer: document.getElementById('lyricsScrollContainer'),
+  lyricsList: document.getElementById('lyricsList'),
+  playerQualityBadge: document.getElementById('playerQualityBadge'),
   playerSongTitle: document.getElementById('playerSongTitle'),
   playerArtist: document.getElementById('playerArtist'),
   playerAlbum: document.getElementById('playerAlbum'),
+  playerLyricsBar: document.getElementById('playerLyricsBar'),
+  lyricsTicker: document.getElementById('lyricsTicker'),
+  primaryScrollWrapper: document.getElementById('primaryScrollWrapper'),
+  secondaryScrollWrapper: document.getElementById('secondaryScrollWrapper'),
+  currentLyricBox: document.getElementById('currentLyricBox'),
+  currentLyricLine: document.getElementById('currentLyricLine'),
+  subLyricBox: document.getElementById('subLyricBox'),
+  downloadLyricBarBtn: document.getElementById('downloadLyricBarBtn'),
+  toggleLyricsBtn: document.getElementById('toggleLyricsBtn'),
   currentTimeLabel: document.getElementById('currentTimeLabel'),
   totalTimeLabel: document.getElementById('totalTimeLabel'),
   progressBarBg: document.getElementById('progressBarBg'),
@@ -105,7 +137,9 @@ export const elements = {
   memberControlNotice: document.getElementById('memberControlNotice'),
   volumeIcon: document.getElementById('volumeIcon'),
   volumeSlider: document.getElementById('volumeSlider'),
-  streamUrlLink: document.getElementById('streamUrlLink'),
+  downloadSongBtn: document.getElementById('downloadSongBtn'),
+  downloadLyricBtn: document.getElementById('downloadLyricBtn'),
+  streamUrlLink: document.getElementById('downloadSongBtn'), // 兼容别名引用
 
   // 歌单与搜索选项卡
   tabPlaylistBtn: document.getElementById('tabPlaylistBtn'),
@@ -155,6 +189,9 @@ export const elements = {
   setRoomName: document.getElementById('setRoomName'),
   setRoomBitrate: document.getElementById('setRoomBitrate'),
   setRoomVisible: document.getElementById('setRoomVisible'),
+  setRoomPlayMode: document.getElementById('setRoomPlayMode'),
+  setRoomVoteThreshold: document.getElementById('setRoomVoteThreshold'),
+  setRoomVoteThresholdVal: document.getElementById('setRoomVoteThresholdVal'),
   deleteRoomBtn: document.getElementById('deleteRoomBtn'),
   saveRoomSettingsBtn: document.getElementById('saveRoomSettingsBtn'),
 
@@ -165,6 +202,20 @@ export const elements = {
   promptRoomPassword: document.getElementById('promptRoomPassword'),
   cancelPromptPasswordBtn: document.getElementById('cancelPromptPasswordBtn'),
   submitPromptPasswordBtn: document.getElementById('submitPromptPasswordBtn'),
+
+  // 房间投票模态框
+  voteModal: document.getElementById('voteModal'),
+  voteModalTitle: document.getElementById('voteModalTitle'),
+  voteModalDesc: document.getElementById('voteModalDesc'),
+  closeVoteModalBtn: document.getElementById('closeVoteModalBtn'),
+  voteAgreeCount: document.getElementById('voteAgreeCount'),
+  voteTotalCount: document.getElementById('voteTotalCount'),
+  voteThresholdSpan: document.getElementById('voteThresholdSpan'),
+  voteProgressBarFill: document.getElementById('voteProgressBarFill'),
+  voteCountdownSpan: document.getElementById('voteCountdownSpan'),
+  voteRatioSpan: document.getElementById('voteRatioSpan'),
+  voteApproveBtn: document.getElementById('voteApproveBtn'),
+  voteRejectBtn: document.getElementById('voteRejectBtn'),
 
   // 管理后台视图
   adminView: document.getElementById('adminView'),
@@ -190,6 +241,8 @@ export const elements = {
   cfgCookieStatus: document.getElementById('cfgCookieStatus'),
   cfgClearCookie: document.getElementById('cfgClearCookie'),
   cfgCustomApi: document.getElementById('cfgCustomApi'),
+  cfgPort: document.getElementById('cfgPort'),
+  cfgAdminPath: document.getElementById('cfgAdminPath'),
   cfgDefaultRoomName: document.getElementById('cfgDefaultRoomName'),
   cfgMaxPlaylist: document.getElementById('cfgMaxPlaylist'),
   cfgMaxInactiveDays: document.getElementById('cfgMaxInactiveDays'),

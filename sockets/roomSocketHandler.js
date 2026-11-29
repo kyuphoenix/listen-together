@@ -13,8 +13,11 @@ function setupRoomSocketHandlers(io, roomManager) {
   });
   io.on('connection', (socket) => {
     const guest = socket.data.guest;
+    if (!guest.username) {
+      guest.username = guests.assignRandomHandle(guest.id);
+    }
     socket.join(`guest:${guest.id}`);
-    socket.emit('guest_updated', { username: guest.username });
+    socket.emit('guest_updated', { username: guest.username, userId: guest.id });
     let entering = false;
     socket.use(([event, data], next) => {
       if (Date.now() >= guest.expiresAt) return socket.disconnect(true);
@@ -25,8 +28,11 @@ function setupRoomSocketHandlers(io, roomManager) {
     });
 
     async function enter(create, data) {
-      if (!guest.username) return socket.emit('error_message', { code: 'NICKNAME_REQUIRED', message: '请先设置全局昵称' });
       if (entering) return socket.emit('error_message', { message: '正在进入房间，请稍候' });
+      if (!guest.username) {
+        guest.username = guests.assignRandomHandle(guest.id);
+        socket.emit('guest_updated', { username: guest.username, userId: guest.id });
+      }
       const current = roomManager.getRoom(socket.data.roomId);
       if (current && (create || current.id !== String(data.roomId).toUpperCase())) {
         return socket.emit('error_message', { message: '请先退出当前房间' });
@@ -37,7 +43,8 @@ function setupRoomSocketHandlers(io, roomManager) {
         let recoveryCode;
         if (create) {
           const room = roomManager.createRoom(data.roomName, guest.username, {
-            isTemporary: data.isTemporary, isVisible: data.isVisible, bitrate: data.bitrate, password: data.password
+            isTemporary: data.isTemporary, isVisible: data.isVisible, level: data.level, bitrate: data.bitrate,
+            loopMode: data.loopMode, voteThreshold: data.voteThreshold, password: data.password
           }, socket.id, guest.id);
           roomId = room.id;
           try { recoveryCode = roomManager.issueRecoveryCode(room); }
@@ -237,12 +244,39 @@ function setupRoomSocketHandlers(io, roomManager) {
       }
     });
 
+    // 发起房间投票（切歌或移出歌曲）
+    socket.on('initiate_vote', ({ roomId, type, songUid }) => {
+      try {
+        const result = roomManager.initiateVote(roomId, socket.id, { type, songUid });
+        if (result.immediate) {
+          io.to(`room:${roomId}`).emit('system_notice', {
+            message: `${guest.username} 发起的投票已直接通过并执行`
+          });
+        }
+      } catch (err) {
+        socket.emit('error_message', { message: err.message });
+      }
+    });
+
+    // 参与房间投票表决
+    socket.on('cast_vote', ({ roomId, voteId, decision }) => {
+      try {
+        roomManager.castVote(roomId, socket.id, voteId, decision);
+      } catch (err) {
+        socket.emit('error_message', { message: err.message });
+      }
+    });
+
     // 播放指定歌曲（鉴权：房主与管理员）
     socket.on('play_song_at', ({ roomId, index }) => {
       try {
-        const room = roomManager.playSongAt(roomId, index, socket.id);
+        const targetIndex = parseInt(index, 10);
+        const room = roomManager.playSongAt(roomId, targetIndex, socket.id);
+        const rawSong = room.playlist[targetIndex];
+        const hydratedSong = roomManager.hydrateSong(room, rawSong);
+        const songName = hydratedSong?.name || rawSong?.name || '未知歌曲';
         io.to(`room:${room.id}`).emit('system_notice', {
-          message: `${guest.username} 切到了《${room.playlist[index]?.name}》`
+          message: `${guest.username} 切到了《${songName}》`
         });
       } catch (err) {
         socket.emit('error_message', { message: err.message });
@@ -291,6 +325,13 @@ function setupRoomSocketHandlers(io, roomManager) {
     // 拖动进度条（鉴权：房主与管理员）
     socket.on('report_duration', ({ songUid, duration }) => {
       roomManager.reportDuration(socket.data.roomId, songUid, duration, socket.id);
+    });
+
+    // 客户端媒体缓冲就绪握手（方案2：消除大文件 Hi-Res 缓冲延迟导致的 7-8s 跳过前奏缺陷）
+    socket.on('media_buffer_ready', ({ roomId, songUid }) => {
+      try {
+        roomManager.confirmBufferReady(roomId, songUid, socket.id);
+      } catch { /* ignore */ }
     });
 
     socket.on('seek_playback', ({ roomId, seconds }) => {

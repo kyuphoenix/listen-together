@@ -43,10 +43,12 @@ async function playlist({ chkszApiKey: key }, id) {
   return { playlist: playlistRecord(await get(key, '/api/163_playlist', { id }), key) };
 }
 
+const LEVEL_TO_BR = { standard: 128000, exhigh: 320000, lossless: 999000, hires: 1999000 };
 async function songUrl({ chkszApiKey: key }, id, br) {
-  const bitrate = nonnegativeInt(br);
-  if (!bitrate) throw new Error('Invalid bitrate');
-  const level = bitrate > 999000 ? 'hires' : (bitrate <= 128000 ? 'standard' : bitrate <= 320000 ? 'exhigh' : 'lossless');
+  let level = typeof br === 'string' && LEVEL_TO_BR[br.toLowerCase()] ? br.toLowerCase() : null;
+  const bitrate = nonnegativeInt(br) || (level ? LEVEL_TO_BR[level] : null);
+  if (!bitrate && !level) throw new Error('Invalid bitrate');
+  if (!level) level = bitrate > 999000 ? 'hires' : (bitrate <= 128000 ? 'standard' : bitrate <= 320000 ? 'exhigh' : 'lossless');
   return audioRecord(await get(key, '/api/163_music', { id, level, type: 'json' }), key);
 }
 

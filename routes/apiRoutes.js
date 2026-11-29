@@ -4,6 +4,7 @@ const https = require('https');
 const router = express.Router();
 const neteaseService = require('../services/neteaseApi');
 const roomManager = require('../services/roomManager');
+const songStore = require('../services/songStore');
 const { parseImportInput, ImportInputError } = require('../services/musicLink');
 
 // 公开房间列表
@@ -38,15 +39,35 @@ router.get('/room/:id', (req, res) => {
 
 // 音乐搜索接口
 router.get('/search', async (req, res) => {
-  const { keywords, limit = 20, page = 1 } = req.query;
-  const result = await neteaseService.searchSongs(keywords, parseInt(limit), parseInt(page));
+  const { keywords, limit = 20, page = 1, type = 'song' } = req.query;
+  const result = await neteaseService.search(keywords, parseInt(limit), parseInt(page), type);
   res.json(result);
+});
+
+// 获取搜索源功能特性
+router.get('/search/capabilities', (req, res) => {
+  const cfg = neteaseService.getApiConfig();
+  const searchProvider = cfg.searchProvider || 'enhanced';
+  res.json({
+    success: true,
+    searchProvider,
+    supportsAlbumSearch: searchProvider === 'enhanced',
+    supportsArtistSearch: searchProvider === 'enhanced'
+  });
+});
+
+// 获取歌手热门单曲
+router.get('/artist/top-songs', async (req, res) => {
+  const { id } = req.query;
+  if (!validId(id)) return res.status(400).json({ success: false, message: '请输入有效的歌手 ID' });
+  const result = await neteaseService.getArtistTopSongs(id);
+  res.status(result.success ? 200 : 502).json(result);
 });
 
 const { validId } = require('../services/musicRecords');
 
 // 搜索、歌词和歌单共用资料来源；浏览器不能通过参数覆盖来源或密钥。
-for (const [path, operation] of [['/lyric', 'getLyrics'], ['/playlist/detail', 'getPlaylist']]) {
+for (const [path, operation] of [['/lyric', 'getLyrics'], ['/lyrics', 'getLyrics'], ['/playlist/detail', 'getPlaylist']]) {
   router.get(path, async (req, res) => {
     if (!validId(req.query.id)) return res.status(400).json({ success: false, message: '请输入有效的网易云 ID' });
     const result = await neteaseService[operation](req.query.id);
@@ -70,8 +91,10 @@ router.get('/import/preview', async (req, res) => {
 router.get(['/download', '/song/url'], async (req, res) => {
   const { id } = req.query;
   if (!validId(id)) return res.status(400).json({ success: false, message: '请输入有效的网易云歌曲 ID' });
+  const level = req.query.level;
   const br = req.query.br ?? req.query.bitrate;
-  const result = await neteaseService.getSongUrl(id, br ? Number(br) : undefined);
+  const qualityTarget = level || (br ? Number(br) : undefined);
+  const result = await neteaseService.getSongUrl(id, qualityTarget);
   res.set('Cache-Control', 'no-store').status(result.success ? 200 : 502).json(result);
 });
 
@@ -80,9 +103,11 @@ router.get('/stream', async (req, res) => {
   try {
     const { id } = req.query;
     if (!validId(id)) return res.status(400).json({ success: false, message: '请输入有效的网易云歌曲 ID' });
+    const level = req.query.level;
     const br = req.query.br ?? req.query.bitrate;
-    const songInfo = await neteaseService.getSongUrl(id, br ? Number(br) : undefined);
-    if (!songInfo.url) return res.status(502).json({ success: false, message: songInfo.message || '音频解析失败' });
+    const qualityTarget = level || (br ? Number(br) : undefined);
+    const songInfo = await neteaseService.getSongUrl(id, qualityTarget);
+    if (!songInfo.url || songInfo.url.includes('outer/url')) return res.status(502).json({ success: false, message: songInfo.message || '音频解析失败或无可用音源' });
     const targetUrl = songInfo.url;
 
     const headers = {
@@ -94,6 +119,7 @@ router.get('/stream', async (req, res) => {
     }
 
     let activeRequest;
+    let hasRetriedRefresh = false;
     res.once('close', () => activeRequest?.destroy());
     const fetchStream = (streamUrl, redirectCount = 0) => {
       if (res.destroyed) return;
@@ -107,10 +133,37 @@ router.get('/stream', async (req, res) => {
           proxyRes.resume();
           let next;
           try { next = new URL(proxyRes.headers.location, streamUrl); } catch { /* invalid upstream Location */ }
-          if (!next || !['https:', 'http:'].includes(next.protocol) || next.username || next.password) {
+          if (!next || !['https:', 'http:'].includes(next.protocol) || next.username || next.password || next.href.includes('/404')) {
             return res.status(502).send('Invalid audio redirect');
           }
           return fetchStream(next.href, redirectCount + 1);
+        }
+
+        const contentType = proxyRes.headers['content-type'] || '';
+        const isHtmlOrError = contentType.includes('text/html') || streamUrl.includes('/404') || [401, 403, 404].includes(proxyRes.statusCode);
+
+        // 上游直链失效 (401/403/404 或返回 HTML 404 伪装页) 且未重试过：自动清理失效缓存并强制重新解析重试
+        if (isHtmlOrError && !hasRetriedRefresh) {
+          hasRetriedRefresh = true;
+          proxyRes.resume();
+          songStore.deleteAudio(id, br);
+          neteaseService.getSongUrl(id, qualityTarget, { force: true })
+            .then((fresh) => {
+              if (fresh?.url && fresh.url !== streamUrl && !fresh.url.includes('/404') && !fresh.url.includes('outer/url') && !res.destroyed) {
+                return fetchStream(fresh.url, 0);
+              }
+              if (!res.headersSent) res.status(502).send('Upstream returned invalid audio stream');
+            })
+            .catch(() => {
+              if (!res.headersSent) res.status(502).send('Stream refresh error');
+            });
+          return;
+        }
+
+        if (isHtmlOrError) {
+          proxyRes.resume();
+          if (!res.headersSent) res.status(502).send('Upstream returned non-audio content');
+          return;
         }
 
         const responseHeaders = {
@@ -126,6 +179,10 @@ router.get('/stream', async (req, res) => {
         }
         if (proxyRes.headers['content-range']) {
           responseHeaders['Content-Range'] = proxyRes.headers['content-range'];
+        }
+        if (req.query.download) {
+          const dlName = req.query.filename || 'music.mp3';
+          responseHeaders['Content-Disposition'] = `attachment; filename*=UTF-8''${encodeURIComponent(dlName)}`;
         }
 
         res.writeHead(proxyRes.statusCode, responseHeaders);

@@ -3,9 +3,16 @@
 <head>
   <meta charset="UTF-8">
   <meta name="referrer" content="no-referrer">
+  <meta http-equiv="Content-Security-Policy" content="upgrade-insecure-requests">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <base href="/">
   <title>一起听 - 同步音乐空间 (Listen Together)</title>
+  <link rel="icon" type="image/png" href="/favicon-96x96.png" sizes="96x96">
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg">
+  <link rel="shortcut icon" href="/favicon.ico">
+  <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png">
+  <meta name="apple-mobile-web-app-title" content="一起听">
+  <link rel="manifest" href="/site.webmanifest">
   <link rel="stylesheet" href="/style.css">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -50,86 +57,10 @@
       <div class="lobby-hero">
         <h2>和朋友一起实时听歌</h2>
         <p>创建专属音乐房间，同步播放进度与歌单，随时搜索添加网易云全网歌曲</p>
-      </div>
-
-      <div class="lobby-grid">
-        <!-- 创建房间卡片 -->
-        <div class="card glass-card">
-          <div class="card-header">
-            <span class="icon">✨</span>
-            <h3>创建新房间</h3>
-          </div>
-          <p class="card-desc">生成你的专属音乐房间，自定义权限与房间属性</p>
-          <div class="form-group">
-            <label for="createRoomName">房间名称</label>
-            <input type="text" id="createRoomName" placeholder="例如：深夜治愈放映室" maxlength="20">
-          </div>
-          <div class="form-row-2">
-            <div class="form-group">
-              <label for="createRoomType">房间类型</label>
-              <select id="createRoomType" class="admin-select">
-                <option value="false">💾 普通房间 (离线保存进度)</option>
-                <option value="true">⚡ 临时房间 (全员离线销毁)</option>
-              </select>
-            </div>
-            <div class="form-group">
-              <label for="createRoomVisible">大厅可见性</label>
-              <select id="createRoomVisible" class="admin-select">
-                <option value="true">🌐 公开 (大厅可见)</option>
-                <option value="false">🔒 私密 (凭码进入)</option>
-              </select>
-            </div>
-          </div>
-          <div class="form-group">
-            <label for="createRoomBitrate">初始播放音质</label>
-            <select id="createRoomBitrate" class="admin-select">
-              <option value="128000">标准(standard)</option>
-              <option value="320000" selected>极高(exhigh)</option>
-              <option value="999000">无损(lossless)</option>
-              <option value="1999000">Hi-Res(hires)</option>
-            </select>
-          </div>
-          <div class="form-group checkbox-group" style="margin-top: 6px;">
-            <label style="display: flex; align-items: center; gap: 8px; cursor: pointer;">
-              <input type="checkbox" id="createRoomNeedPwd">
-              <span>设置房间加入密码 (保护私密空间)</span>
-            </label>
-          </div>
-          <div class="form-group hidden" id="createRoomPwdGroup">
-            <label for="createRoomPassword">房间访问密码</label>
-            <input type="password" id="createRoomPassword" placeholder="设置房间密码 (他人加入时需输入)" maxlength="20">
-          </div>
-          <button id="createRoomBtn" class="btn btn-primary btn-block" style="margin-top: 10px;">立即创建并进入</button>
-        </div>
-
-        <!-- 加入房间卡片 -->
-        <div class="card glass-card">
-          <div class="card-header">
-            <span class="icon">🚪</span>
-            <h3>加入已有房间</h3>
-          </div>
-          <p class="card-desc">输入房间号即可快速加入，同步当前播放歌单</p>
-          <div class="form-group">
-            <label for="joinRoomId">房间号 (6位代码)</label>
-            <input type="text" id="joinRoomId" placeholder="例如：7A9B2C" maxlength="10" style="text-transform: uppercase;">
-          </div>
-          <div class="form-group">
-            <label for="joinRoomPassword">房间密码 (选填)</label>
-            <input type="password" id="joinRoomPassword" placeholder="无密码房间无需填写" maxlength="20">
-          </div>
-          <div class="lobby-action-row">
-            <button id="joinRoomBtn" class="btn btn-secondary">加入房间</button>
-            <button id="randomRoomBtn" class="btn btn-primary">🎲 随机进入</button>
-          </div>
-          <details class="recovery-form">
-            <summary>使用恢复码找回长期房间</summary>
-            <p class="modal-desc">填写上方房间号，再输入私有恢复码。找回后会生成新的恢复码。</p>
-            <div class="form-group">
-              <label for="recoverCode">房主恢复码（不是房间密码）</label>
-              <input type="password" id="recoverCode" autocomplete="off" spellcheck="false">
-            </div>
-            <button id="recoverRoomBtn" class="btn btn-outline btn-sm">找回房主权限</button>
-          </details>
+        <div class="hero-actions">
+          <button id="openCreateRoomModalBtn" class="btn btn-primary hero-btn">✨ 创建房间</button>
+          <button id="openJoinRoomModalBtn" class="btn btn-secondary hero-btn">🔍 搜索 / 加入房间</button>
+          <button id="randomRoomHeroBtn" class="btn btn-outline hero-btn">🎲 随机进入房间</button>
         </div>
       </div>
 
@@ -186,9 +117,7 @@
             <span class="badge badge-code" id="roomIdBadge" title="点击复制房间号">
               房间号: <strong id="roomDisplayId">------</strong> 📋
             </span>
-            <span class="badge badge-type" id="roomTypeBadge">💾 长期房间</span>
-            <span class="badge badge-visible" id="roomVisibleBadge">🌐 公开</span>
-            <span class="badge badge-bitrate" id="roomBitrateBadge">🎧 320k</span>
+            <span class="badge badge-bitrate" id="roomBitrateBadge">🎧 极高(exhigh)</span>
             <span class="badge badge-sync" id="syncStatusBadge">🟢 时钟同步中</span>
           </div>
         </div>
@@ -201,12 +130,6 @@
         </div>
       </div>
 
-      <!-- 浏览器自动播放提示条 -->
-      <div id="autoplayBanner" class="autoplay-banner hidden">
-        <span>🔇 浏览器已静音自动播放，点击开启实时音频伴听：</span>
-        <button id="enableAudioBtn" class="btn btn-primary btn-xs">开启声音 🔊</button>
-      </div>
-
       <!-- 主工作区：左侧正在播放，右侧歌单与搜索 -->
       <div class="room-main-layout">
         <!-- 左侧：播放器与当前歌曲信息 -->
@@ -214,16 +137,56 @@
           <div class="now-playing-visual">
             <div class="vinyl-wrapper" id="vinylWrapper">
               <div class="vinyl-disc" id="vinylDisc">
-                <img id="playerCover" src="https://images.unsplash.com/photo-1511671782779-c97d3d27a1d4?w=500&auto=format&fit=crop" alt="封面">
-                <div class="vinyl-center-hole"></div>
+                <img id="playerCover" src="https://images.unsplash.com/photo-1511671782779-c97d3d27a1d4?w=500&auto=format&fit=crop" alt="封面" onerror="this.onerror=null;this.src='https://images.unsplash.com/photo-1511671782779-c97d3d27a1d4?w=500&auto=format&fit=crop';">
               </div>
             </div>
           </div>
 
+          <!-- 全卡片覆盖完整滚动歌词视窗 -->
+          <div class="full-lyrics-view hidden" id="fullLyricsView">
+            <div class="full-lyrics-header">
+              <div class="lyrics-header-song-info">
+                <span class="lyrics-header-title" id="lyricsHeaderTitle">暂无播放歌曲</span>
+                <span class="lyrics-header-artist" id="lyricsHeaderArtist"></span>
+              </div>
+              <button type="button" id="closeLyricsBtn" class="close-lyrics-btn" title="收起歌词">✕</button>
+            </div>
+            <div class="lyrics-scroll-container" id="lyricsScrollContainer">
+              <div class="lyrics-list" id="lyricsList">
+                <p class="lyric-empty-text">暂无歌词</p>
+              </div>
+            </div>
+            <div class="full-lyrics-footer">
+              <span class="full-lyrics-tip">点击右上角 ✕ 或底部歌词条可收起歌词</span>
+            </div>
+          </div>
+
           <div class="now-playing-details">
-            <h3 id="playerSongTitle" class="song-title">暂无播放歌曲</h3>
+            <div class="song-title-row">
+              <h3 id="playerSongTitle" class="song-title">暂无播放歌曲</h3>
+              <span id="playerQualityBadge" class="badge badge-quality hidden" title="当前歌曲实际音质"></span>
+            </div>
             <p id="playerArtist" class="song-artist">请在歌单或右侧搜索添加音乐</p>
             <p id="playerAlbum" class="song-album"></p>
+            <!-- 实时双行歌词条（悬停放大，点击展开完整歌词） -->
+            <div class="player-lyrics-bar" id="playerLyricsBar" title="点击展开 / 收起完整滚动歌词">
+              <div class="lyrics-ticker-two-lines" id="lyricsTicker">
+                <div class="lyric-row lyric-row-primary">
+                  <span class="lyric-icon">🎵</span>
+                  <div class="lyric-scroll-wrapper" id="primaryScrollWrapper">
+                    <div id="currentLyricBox" class="lyric-scroll-content">
+                      <span id="currentLyricLine" class="lyric-empty-tip">暂无歌词</span>
+                    </div>
+                  </div>
+                </div>
+                <div class="lyric-row lyric-row-secondary">
+                  <span class="lyric-icon-sub">💬</span>
+                  <div class="lyric-scroll-wrapper" id="secondaryScrollWrapper">
+                    <div id="subLyricBox" class="lyric-scroll-content lyric-sub-text"></div>
+                  </div>
+                </div>
+              </div>
+            </div>
           </div>
 
           <!-- 播放进度条 -->
@@ -248,14 +211,19 @@
             </div>
           </div>
 
-          <!-- 音量控制与直链提示 -->
+          <!-- 音量控制与下载按钮 -->
           <div class="player-footer">
             <div class="volume-control">
               <span id="volumeIcon">🔊</span>
               <input type="range" id="volumeSlider" min="0" max="1" step="0.01" value="0.8">
             </div>
             <div class="stream-info" id="streamInfo">
-              <a id="streamUrlLink" href="#" target="_blank" class="stream-link" title="在浏览器新标签页查看当前歌曲音频直链">🔗 歌曲直链</a>
+              <button type="button" id="downloadSongBtn" class="stream-link download-btn" title="直接下载当前播放的歌曲">
+                ⬇️ 下载歌曲
+              </button>
+              <button type="button" id="downloadLyricBtn" class="stream-link download-btn download-lyric-btn" title="下载当前播放歌曲的歌词 (.lrc)">
+                📝 下载歌词
+              </button>
             </div>
           </div>
         </section>
@@ -292,22 +260,19 @@
 
           <!-- 搜索添加内容区 (全体成员可用) -->
           <div class="tab-content" id="tabSearchContent">
-            <div class="search-bar-wrap">
-              <input type="text" id="searchInput" placeholder="搜索歌曲名、歌手、专辑 (如: 周杰伦、海阔天空)...">
-              <button id="searchBtn" class="btn btn-primary">搜索</button>
+            <div class="search-type-selector">
+              <button type="button" class="search-type-btn active" data-type="song">🎵 单曲</button>
+              <button type="button" class="search-type-btn" data-type="album">📀 专辑</button>
+              <button type="button" class="search-type-btn" data-type="artist">👤 歌手</button>
             </div>
-            <div class="quick-tags">
-              <span>热搜推荐：</span>
-              <button class="tag-btn" data-query="周杰伦">周杰伦</button>
-              <button class="tag-btn" data-query="海阔天空">海阔天空</button>
-              <button class="tag-btn" data-query="晴天">晴天</button>
-              <button class="tag-btn" data-query="起风了">起风了</button>
-              <button class="tag-btn" data-query="告白气球">告白气球</button>
+            <div class="search-bar-wrap">
+              <input type="text" id="searchInput" placeholder="搜索单曲 (如: 晴天、海阔天空)...">
+              <button id="searchBtn" class="btn btn-primary">搜索</button>
             </div>
             <div class="search-results-list" id="searchResultsContainer">
               <div class="empty-state">
                 <span class="empty-icon">🔍</span>
-                <p>输入关键词，回车或点击搜索获取网易云音乐歌曲</p>
+                <p>输入关键词，回车或点击搜索获取网易云音乐内容</p>
               </div>
             </div>
           </div>
@@ -371,6 +336,115 @@
       <button type="button" id="closeRecoveryBtn" class="btn btn-primary">关闭</button>
     </dialog>
 
+    <!-- 弹窗：创建新房间模态框 -->
+    <div id="createRoomModal" class="modal-overlay hidden">
+      <div class="modal-card glass-card">
+        <div class="modal-header">
+          <div style="display: flex; align-items: center; gap: 8px;">
+            <span class="icon">✨</span>
+            <h3>创建新房间</h3>
+          </div>
+          <button class="modal-close-btn" id="closeCreateRoomModalBtn">✕</button>
+        </div>
+        <div class="modal-body">
+          <p class="modal-desc" style="margin-bottom: 14px;">生成你的专属音乐房间，自定义权限与房间属性</p>
+          <div class="form-group">
+            <label for="createRoomName">房间名称</label>
+            <input type="text" id="createRoomName" placeholder="例如：深夜治愈放映室" maxlength="20">
+          </div>
+          <div class="form-row-2">
+            <div class="form-group">
+              <label for="createRoomType">房间类型</label>
+              <select id="createRoomType" class="admin-select">
+                <option value="false">💾 普通房间 (离线保存进度)</option>
+                <option value="true">⚡ 临时房间 (全员离线销毁)</option>
+              </select>
+            </div>
+            <div class="form-group">
+              <label for="createRoomVisible">大厅可见性</label>
+              <select id="createRoomVisible" class="admin-select">
+                <option value="true">🌐 公开 (大厅可见)</option>
+                <option value="false">🔒 私密 (凭码进入)</option>
+              </select>
+            </div>
+          </div>
+          <div class="form-group">
+            <label for="createRoomBitrate">初始播放音质</label>
+            <select id="createRoomBitrate" class="admin-select">
+              <option value="standard">标准(standard)</option>
+              <option value="exhigh" selected>极高(exhigh)</option>
+              <option value="lossless">无损(lossless)</option>
+              <option value="hires">Hi-Res(hires)</option>
+            </select>
+          </div>
+          <div class="form-group">
+            <label for="createRoomPlayMode">房间播放模式</label>
+            <select id="createRoomPlayMode" class="admin-select">
+              <option value="list">🔁 循环播放 (列表从头播到尾再从头开始)</option>
+              <option value="consume">🗑️ 单次播放 (一首歌播完后直接从列表删除)</option>
+            </select>
+          </div>
+          <div class="form-group">
+            <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px;">
+              <label for="createRoomVoteThreshold" style="margin-bottom: 0;">投票通过率门槛</label>
+              <span id="createRoomVoteThresholdVal" class="slider-val-badge">50%</span>
+            </div>
+            <div class="slider-wrapper" style="display: flex; align-items: center; gap: 12px;">
+              <input type="range" id="createRoomVoteThreshold" min="10" max="100" step="10" value="50" style="flex: 1;">
+            </div>
+            <small class="form-hint">成员发起切歌/删歌投票时，同意人数占房间总人数比例达标后执行</small>
+          </div>
+          <div class="form-group checkbox-group" style="margin-top: 6px;">
+            <label style="display: flex; align-items: center; gap: 8px; cursor: pointer;">
+              <input type="checkbox" id="createRoomNeedPwd">
+              <span>设置房间加入密码 (保护私密空间)</span>
+            </label>
+          </div>
+          <div class="form-group hidden" id="createRoomPwdGroup">
+            <label for="createRoomPassword">房间访问密码</label>
+            <input type="password" id="createRoomPassword" placeholder="设置房间密码 (他人加入时需输入)" maxlength="20">
+          </div>
+          <button id="createRoomBtn" class="btn btn-primary btn-block" style="margin-top: 14px;">立即创建并进入</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- 弹窗：搜索 / 加入已有房间模态框 -->
+    <div id="joinRoomModal" class="modal-overlay hidden">
+      <div class="modal-card glass-card">
+        <div class="modal-header">
+          <div style="display: flex; align-items: center; gap: 8px;">
+            <span class="icon">🔍</span>
+            <h3>搜索 / 加入房间</h3>
+          </div>
+          <button class="modal-close-btn" id="closeJoinRoomModalBtn">✕</button>
+        </div>
+        <div class="modal-body">
+          <p class="modal-desc" style="margin-bottom: 14px;">输入房间号即可快速加入，同步当前播放歌单</p>
+          <div class="form-group">
+            <label for="joinRoomId">房间号 (6位代码)</label>
+            <input type="text" id="joinRoomId" placeholder="例如：7A9B2C" maxlength="10" style="text-transform: uppercase;">
+          </div>
+          <div class="form-group">
+            <label for="joinRoomPassword">房间密码 (选填)</label>
+            <input type="password" id="joinRoomPassword" placeholder="无密码房间无需填写" maxlength="20">
+          </div>
+          <div class="lobby-action-row" style="margin-top: 14px;">
+            <button id="joinRoomBtn" class="btn btn-primary btn-block">立即进入房间</button>
+          </div>
+          <details class="recovery-form" style="margin-top: 16px;">
+            <summary>使用恢复码找回长期房间</summary>
+            <p class="modal-desc">填写上方房间号，再输入私有恢复码。找回后会生成新的恢复码。</p>
+            <div class="form-group">
+              <label for="recoverCode">房主恢复码（不是房间密码）</label>
+              <input type="password" id="recoverCode" autocomplete="off" spellcheck="false">
+            </div>
+            <button id="recoverRoomBtn" class="btn btn-outline btn-sm">找回房主权限</button>
+          </details>
+        </div>
+      </div>
+    </div>
+
     <!-- 弹窗 1：成员与权限管理模态框 -->
     <div id="membersModal" class="modal-overlay hidden">
       <div class="modal-card glass-card">
@@ -404,10 +478,10 @@
           <div class="form-group">
             <label for="setRoomBitrate">房间播放音质 (对后续和当前播放歌曲生效)</label>
             <select id="setRoomBitrate" class="admin-select">
-              <option value="128000">标准(standard)</option>
-              <option value="320000" selected>极高(exhigh)</option>
-              <option value="999000">无损(lossless)</option>
-              <option value="1999000">Hi-Res(hires)</option>
+              <option value="standard">标准(standard)</option>
+              <option value="exhigh" selected>极高(exhigh)</option>
+              <option value="lossless">无损(lossless)</option>
+              <option value="hires">Hi-Res(hires)</option>
             </select>
           </div>
           <div class="form-group">
@@ -416,6 +490,23 @@
               <option value="true">🌐 公开 (在大厅展示供听友发现)</option>
               <option value="false">🔒 私密 (不在大厅展示，凭房间号邀请进入)</option>
             </select>
+          </div>
+          <div class="form-group">
+            <label for="setRoomPlayMode">房间播放模式</label>
+            <select id="setRoomPlayMode" class="admin-select">
+              <option value="list">🔁 循环播放 (列表从头播到尾再从头开始)</option>
+              <option value="consume">🗑️ 单次播放 (一首歌播完后直接从列表删除)</option>
+            </select>
+          </div>
+          <div class="form-group">
+            <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px;">
+              <label for="setRoomVoteThreshold" style="margin-bottom: 0;">投票通过率门槛</label>
+              <span id="setRoomVoteThresholdVal" class="slider-val-badge">50%</span>
+            </div>
+            <div class="slider-wrapper" style="display: flex; align-items: center; gap: 12px;">
+              <input type="range" id="setRoomVoteThreshold" min="10" max="100" step="10" value="50" style="flex: 1;">
+            </div>
+            <small class="form-hint">成员发起切歌/删歌投票时，同意人数占房间总人数比例达标后执行</small>
           </div>
           <div style="margin-top: 24px; padding-top: 16px; border-top: 1px solid var(--border-color); display: flex; justify-content: space-between; align-items: center;">
             <button id="deleteRoomBtn" class="btn btn-outline btn-sm" style="color: #ef4444; border-color: rgba(239, 68, 68, 0.4);">🗑️ 删除并解散房间</button>
@@ -444,6 +535,37 @@
             <button id="cancelPromptPasswordBtn" class="btn btn-ghost btn-sm">取消</button>
             <button id="submitPromptPasswordBtn" class="btn btn-primary btn-sm">验证并进入</button>
           </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- 弹窗 4：房间投票模态框 -->
+    <div id="voteModal" class="modal-overlay hidden">
+      <div class="modal-card glass-card" style="max-width: 420px;">
+        <div class="modal-header">
+          <h3 id="voteModalTitle">🗳️ 房间投票</h3>
+          <button class="modal-close-btn" id="closeVoteModalBtn" title="关闭弹窗（超时默认拒绝）">✕</button>
+        </div>
+        <div class="modal-body">
+          <p class="modal-desc" id="voteModalDesc" style="font-size: 14px; color: var(--text-main); margin-bottom: 12px;">听友发起投票...</p>
+          <div class="vote-progress-box">
+            <div style="display: flex; justify-content: space-between; font-size: 13px; margin-bottom: 6px;">
+              <span>同意人数：<strong id="voteAgreeCount">1</strong> / <span id="voteTotalCount">1</span></span>
+              <span>通过门槛：<strong id="voteThresholdSpan">50%</strong></span>
+            </div>
+            <div class="progress-bar-bg" style="height: 8px; position: static; margin-bottom: 8px;">
+              <div id="voteProgressBarFill" class="progress-bar-fill" style="width: 50%;"></div>
+            </div>
+            <div style="display: flex; justify-content: space-between; font-size: 12px; color: var(--text-muted);">
+              <span id="voteCountdownSpan">⏱️ 倒计时: 20s</span>
+              <span id="voteRatioSpan">当前达成率: 50%</span>
+            </div>
+          </div>
+          <div class="vote-actions" style="display: flex; gap: 12px; margin-top: 16px;">
+            <button id="voteApproveBtn" class="btn btn-primary" style="flex: 1;">✅ 同意通过</button>
+            <button id="voteRejectBtn" class="btn btn-secondary" style="flex: 1;">❌ 拒绝通过</button>
+          </div>
+          <small class="form-hint" style="text-align: center; display: block; margin-top: 10px;">点击右上角叉叉关闭弹窗，在超时后默认拒绝通过</small>
         </div>
       </div>
     </div>
@@ -513,10 +635,10 @@
               <div class="form-group">
                 <label for="cfgPreferBitrate">音频偏好音质</label>
                 <select id="cfgPreferBitrate" class="admin-select">
-                  <option value="128000">标准(standard)</option>
-                  <option value="320000" selected>极高(exhigh)</option>
-                  <option value="999000">无损(lossless)</option>
-                  <option value="1999000">Hi-Res(hires)</option>
+                  <option value="standard">标准(standard)</option>
+                  <option value="exhigh" selected>极高(exhigh)</option>
+                  <option value="lossless">无损(lossless)</option>
+                  <option value="hires">Hi-Res(hires)</option>
                 </select>
                 <small class="form-hint">解析直链时优先请求的音质级别</small>
               </div>
@@ -564,6 +686,11 @@
             </div>
 
             <h3 class="panel-section-title" style="margin-top: 24px;">安全与访问入口配置</h3>
+            <div class="form-group">
+              <label for="cfgPort">服务运行端口 (Port)</label>
+              <input type="number" id="cfgPort" min="1" max="65535" placeholder="3000">
+              <small class="form-hint">服务监听的 HTTP/WebSocket 端口号（1-65535，默认 3000）。修改后需重启服务生效</small>
+            </div>
             <div class="form-group">
               <label for="cfgAdminPath">管理后台入口路径 (adminPath)</label>
               <div style="display:flex;align-items:center;gap:6px;">

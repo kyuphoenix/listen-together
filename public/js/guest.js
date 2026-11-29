@@ -3,11 +3,21 @@ import { state, elements } from './state.js';
 // One pending action (including an invitation); cancel never submits it.
 let afterNaming = null;
 
-export function applyGuest({ username }) {
+export function generateRandomHandle() {
+  const chars = '0123456789ABCDEF';
+  let code = '';
+  for (let i = 0; i < 4; i++) {
+    code += chars[Math.floor(Math.random() * chars.length)];
+  }
+  return `听友_${code}`;
+}
+
+export function applyGuest({ username, userId }) {
+  if (userId && typeof userId === 'string') state.userId = userId;
   if (typeof username !== 'string') return;
   const firstName = !state.username && Boolean(username);
   state.username = username;
-  elements.headerUsername.textContent = username || '设置昵称';
+  elements.headerUsername.textContent = username || '听友...';
   if (firstName && elements.nicknameDialog.open) elements.nicknameDialog.close();
   if (username && afterNaming) {
     const resume = afterNaming;
@@ -21,6 +31,14 @@ export async function initializeGuest() {
     const res = await fetch('/api/guest', { cache: 'no-store' });
     const data = await res.json();
     if (!res.ok || typeof data.username !== 'string') throw new Error('访客会话初始化失败，请刷新重试');
+    if (!data.username) {
+      data.username = generateRandomHandle();
+      fetch('/api/guest', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ username: data.username })
+      }).catch(() => {});
+    }
     applyGuest(data);
   }
   // Serialize cookie creation across tabs when the browser supports Web Locks.
@@ -36,9 +54,11 @@ export function editNickname() {
 }
 
 export function requireNickname(action) {
-  if (state.username) return action();
-  afterNaming = action;
-  editNickname();
+  if (!state.username) {
+    state.username = generateRandomHandle();
+    applyGuest({ username: state.username });
+  }
+  if (typeof action === 'function') action();
 }
 
 export function setupGuestListeners() {

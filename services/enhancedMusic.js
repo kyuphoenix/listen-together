@@ -1,11 +1,23 @@
 const { normalizeUpstreamUrl } = require('./upstreamUrl');
-const { audioRecord, albumRecord, lyricRecord, nonnegativeInt, playlistRecord, publicUrl, songRecords } = require('./musicRecords');
+const { audioRecord, albumRecord, albumListRecords, artistListRecords, lyricRecord, nonnegativeInt, playlistRecord, publicUrl, songRecords } = require('./musicRecords');
 
 // An empty customApiUrl selects the local SDK. A remote server receives only fixed POST routes.
-const routes = { cloudsearch: 'cloudsearch', song_url: 'song/url', song_url_match: 'song/url/match',
+const routes = { cloudsearch: 'cloudsearch', song_url: 'song/url', song_url_v1: 'song/url/v1', song_url_match: 'song/url/match',
   lyric: 'lyric', playlist_detail: 'playlist/detail', playlist_track_all: 'playlist/track/all', album: 'album',
-  song_detail: 'song/detail' };
+  song_detail: 'song/detail', artist_top_song: 'artist/top/song' };
 let lastTimestamp = 0;
+let configInitialized = false;
+
+async function ensureSdkConfig() {
+  if (configInitialized) return;
+  try {
+    const generateConfig = require('@neteasecloudmusicapienhanced/api/generateConfig');
+    await generateConfig();
+    configInitialized = true;
+  } catch (_) {
+    // 允许离线或无外网环境下平滑跳过初始化
+  }
+}
 
 async function call(cfg, operation, params) {
   const payload = { ...params };
@@ -13,6 +25,7 @@ async function call(cfg, operation, params) {
   const base = normalizeUpstreamUrl(cfg.customApiUrl || '');
   let body;
   if (!base) {
+    await ensureSdkConfig();
     const sdk = require('@neteasecloudmusicapienhanced/api');
     body = (await sdk[operation](payload)).body;
   } else {
@@ -31,10 +44,20 @@ async function call(cfg, operation, params) {
   return body;
 }
 
-async function search(cfg, keywords, limit, offset) {
-  const body = await call(cfg, 'cloudsearch', { keywords, type: 1, limit, offset });
+async function search(cfg, keywords, limit, offset, type = 'song') {
+  const typeMap = { song: 1, album: 10, artist: 100 };
+  const targetType = typeMap[type] || 1;
+  const body = await call(cfg, 'cloudsearch', { keywords, type: targetType, limit, offset });
+  if (targetType === 10) {
+    const albums = albumListRecords(body.result?.albums || [], cfg.chkszApiKey);
+    return { type: 'album', albums, total: nonnegativeInt(body.result?.albumCount) ?? albums.length };
+  }
+  if (targetType === 100) {
+    const artists = artistListRecords(body.result?.artists || [], cfg.chkszApiKey);
+    return { type: 'artist', artists, total: nonnegativeInt(body.result?.artistCount) ?? artists.length };
+  }
   const songs = songRecords(body.result?.songs || [], cfg.chkszApiKey);
-  return { songs, total: nonnegativeInt(body.result?.songCount) ?? songs.length };
+  return { type: 'song', songs, total: nonnegativeInt(body.result?.songCount) ?? songs.length };
 }
 
 async function lyrics(cfg, id) {
@@ -60,7 +83,8 @@ async function playlistTracks(cfg, id, trackCount) {
 }
 
 async function album(cfg, id) {
-  return { album: albumRecord((await call(cfg, 'album', { id })).album, cfg.chkszApiKey) };
+  const body = await call(cfg, 'album', { id });
+  return { album: albumRecord(body, cfg.chkszApiKey) };
 }
 
 async function songDetail(cfg, id) {
@@ -72,29 +96,37 @@ async function songDetail(cfg, id) {
 async function songUrl(cfg, id, br) {
   // Keep the historical Enhanced-only fallbacks. No CHKSZ request, key or URL is involved.
   let body;
-  const level = br > 999000 ? 'hires' : (br <= 128000 ? 'standard' : br <= 320000 ? 'exhigh' : 'lossless');
+  const level = typeof br === 'string' && ['standard', 'exhigh', 'lossless', 'hires'].includes(br.toLowerCase())
+    ? br.toLowerCase()
+    : (br > 999000 ? 'hires' : (br <= 128000 ? 'standard' : br <= 320000 ? 'exhigh' : 'lossless'));
+  
+  // 所有音质等级统一使用现代专属 song_url_v1 接口（支持 standard, exhigh, lossless, hires 等）
   try {
-    body = await call(cfg, 'song_url', { id, br, level });
-    if (!body?.data?.[0]?.url && !cfg.customApiUrl && br > 999000) {
-      try {
-        const v1Res = await sdk.song_url_v1({ id, level, cookie: cfg.cookie });
-        if (v1Res?.body?.data?.[0]?.url) body = v1Res.body;
-      } catch { /* ignore */ }
-    }
-  } catch { /* public outer link below */ }
+    body = await call(cfg, 'song_url_v1', { id, level });
+  } catch {
+    // 仅当 v1 请求发生异常时（如老旧自建镜像缺少 v1 路由），降级尝试经典 song_url
+    try {
+      body = await call(cfg, 'song_url', { id, br, level });
+    } catch { /* public outer link below */ }
+  }
+
   const data = body?.data?.[0];
   if (data?.url) return audioRecord(data, cfg.chkszApiKey);
   if (body && cfg.enableUnblockMatch !== false) {
     let match;
-    try { match = await call(cfg, 'song_url_match', { id }); } catch { /* public outer link below */ }
+    try { match = await call(cfg, 'song_url_match', { id }); } catch { /* ignore */ }
     const matchedUrl = match?.data || match?.proxyUrl;
-    if (typeof matchedUrl === 'string' && matchedUrl) {
+    if (typeof matchedUrl === 'string' && matchedUrl && !matchedUrl.includes('outer/url') && !matchedUrl.includes('/404')) {
       return { ...audioRecord({ url: matchedUrl }, cfg.chkszApiKey), isMatched: true };
     }
   }
-  const url = publicUrl(`http://music.163.com/song/media/outer/url?id=${id}.mp3`, cfg.chkszApiKey);
-  if (!url) throw new Error('Invalid public URL');
-  return { url, isFallback: true, type: 'mp3' };
+  throw new Error('当前歌曲暂无可用播放源或需要VIP/无版权');
 }
 
-module.exports = { search, lyrics, playlist, playlistTracks, album, songDetail, songUrl };
+async function artistTopSongs(cfg, id) {
+  const body = await call(cfg, 'artist_top_song', { id });
+  const songs = songRecords(body.songs || [], cfg.chkszApiKey);
+  return { songs };
+}
+
+module.exports = { search, lyrics, playlist, playlistTracks, album, songDetail, songUrl, artistTopSongs };

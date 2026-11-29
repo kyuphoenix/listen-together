@@ -50,4 +50,15 @@ function setName(req, res, notify) {
   res.json({ username });
 }
 
-module.exports = { fromCookie, bootstrap, setName };
+function generateRandomHandle() {
+  const code = crypto.randomBytes(2).toString('hex').toUpperCase();
+  return `听友_${code}`;
+}
+
+function assignRandomHandle(guestId) {
+  const handle = generateRandomHandle();
+  update.run(handle, guestId);
+  return handle;
+}
+
+module.exports = { fromCookie, bootstrap, setName, generateRandomHandle, assignRandomHandle };

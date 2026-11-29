@@ -38,7 +38,7 @@ async function mockUpstream() {
     let status = 200, body;
     if (mock.expired) { status = 401; body = { code: 401, msg: 'fixture session expired' }; }
     else if (url.pathname.endsWith('/cloudsearch')) body = { code: 200, result: { songCount: 1, songs: [{ id: 42, name: 'Loopback Song', ar: [{ name: 'Fixture' }], dt: 123000 }] } };
-    else if (url.pathname.endsWith('/song/url')) body = { code: 200, data: [{ url: mock.noDirectUrl ? null : media, br: 192000 }] };
+    else if (url.pathname.endsWith('/song/url/v1') || url.pathname.endsWith('/song/url')) body = { code: 200, data: [{ url: mock.noDirectUrl ? null : media, br: 192000, level: 'exhigh' }] };
     else if (url.pathname.endsWith('/song/url/match')) body = { code: 200, data: media };
     else { status = 404; body = { code: 404 }; }
     res.writeHead(status, { 'Content-Type': 'application/json' }).end(JSON.stringify(body));
@@ -151,15 +151,15 @@ async function main() {
       assert.equal(Number(query.offset), 4);
       assert.equal(Number(query.limit), 2);
       assert.equal(url.url, `${a.origin}/fixture.mp3`);
-      const stream = checkCall(a, `${prefix}/song/url`, first);
+      const stream = checkCall(a, `${prefix}/song/url/v1`, first);
       assert.equal(String(stream.id), '42');
-      assert.equal(Number(stream.br), 192000);
+      assert.equal(stream.level, 'exhigh');
 
       // 乐观缓存会复用上一次解析结果；这里清空缓存以便重新走到解灰匹配。
       require('../services/songStore').clear();
       a.noDirectUrl = true;
       assert.equal((await songUrl()).url, `${a.origin}/fixture.mp3`);
-      checkCall(a, `${prefix}/song/url`, first);
+      checkCall(a, `${prefix}/song/url/v1`, first);
       checkCall(a, `${prefix}/song/url/match`, null);
       a.noDirectUrl = false;
 

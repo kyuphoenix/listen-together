@@ -9,6 +9,7 @@
 
 import { state, elements } from './state.js';
 import { formatTime, showToast } from './utils.js';
+import { syncLyricsTime, startLyricsRaf, stopLyricsRaf } from './lyrics.js';
 
 export function reportMissingDuration() {
   const room = state.roomState, song = room?.currentSong, audio = elements.audioPlayer;
@@ -26,14 +27,19 @@ export function reportMissingDuration() {
 const MAX_URL_REFRESH_PER_SONG = 3;
 
 function reportBrokenUrl(song, failedUrl) {
-  if (!song || !failedUrl || !state.socket || !state.currentRoomId) return;
-  const key = `${song.uid}|${failedUrl}`;
-  if (state.failedUrls.has(key)) return;
-  state.failedUrls.add(key);
+  if (!song || !state.socket || !state.currentRoomId) return;
+  const targetUrl = failedUrl || song.url || '';
+  const key = `${song.uid}|${targetUrl}`;
+  if (targetUrl && state.failedUrls.has(key)) return;
+  if (targetUrl) state.failedUrls.add(key);
   const attempts = state.refreshAttempts.get(song.uid) || 0;
   if (attempts >= MAX_URL_REFRESH_PER_SONG) return;
   state.refreshAttempts.set(song.uid, attempts + 1);
-  state.socket.emit('refresh_song_url', { roomId: state.currentRoomId, songUid: song.uid });
+  state.socket.emit('refresh_song_url', { roomId: state.currentRoomId, songUid: song.uid }, (res) => {
+    if (res && res.success && res.url) {
+      applyRefreshedSongUrl({ songUid: song.uid, url: res.url });
+    }
+  });
 }
 
 // 预缓冲下一首：服务端提前解析好直链后，这里用隐藏的 Audio 预先下载。
@@ -54,7 +60,11 @@ export function preloadNextSong() {
   stopPrefetch();
   const audio = new Audio();
   audio.preload = 'auto';
-  audio.src = next.url;
+  let targetUrl = next.url;
+  if (typeof window !== 'undefined' && window.location?.protocol === 'https:' && typeof targetUrl === 'string' && targetUrl.startsWith('http://')) {
+    targetUrl = targetUrl.replace(/^http:\/\//i, 'https://');
+  }
+  audio.src = targetUrl;
   audio.load();
   state.prefetch = { uid: next.uid, audio };
 }
@@ -78,24 +88,36 @@ export function applyPrefetchedSongUrl({ songUid, url } = {}) {
   preloadNextSong();
 }
 
-// 服务端重新解析后的直链：换源并从房间锚点继续播放。
+// 服务端重新解析后的直链：换源并从当前客户端时钟锚点平滑继续播放。
 export function applyRefreshedSongUrl({ songUid, url } = {}) {
   const room = state.roomState;
   const song = room?.currentSong;
   if (!song || song.uid !== songUid || typeof url !== 'string' || !url) return;
   const previous = song.url;
   song.url = url;
-  // 同一失效直链或本地已失败过这个地址：继续用代理通道，不来回重试。
-  if (state.failedUrls.has(`${song.uid}|${url}`) || (url === previous && !state.usingStreamProxy)) return;
+  // 若新直链已在失败黑名单中且已经在用代理通道，则不来回重试
+  if (state.failedUrls.has(`${song.uid}|${url}`) && state.usingStreamProxy) return;
 
   const audio = elements.audioPlayer;
   state.usingStreamProxy = false;
+
+  // 根据当前客户端时钟精确计算目标起播秒数
+  const now = getEstimatedServerTime();
+  const anchor = state.anchorTimestamp || now;
+  const elapsed = Math.max(0, (now - anchor) / 1000);
+  const targetSeconds = (state.anchorSeconds || 0) + elapsed;
+  const songDuration = song.duration || Infinity;
+  const boundedTarget = Math.min(targetSeconds, songDuration);
+
+  // 记录待跳转位置，当音频就绪时立即对齐起播
+  state.pendingSeekTime = boundedTarget;
+
   audio.src = url;
   audio.load();
   if (room.isPlaying) {
-    audio.play().catch(() => elements.autoplayBanner.classList.remove('hidden'));
+    audio.play().catch(() => {});
   }
-  showToast(`《${song.name}》播放链接已刷新`, 'info');
+  // 静默向服务器交换与换源，不弹窗打扰用户
 }
 
 export const VOLUME_STORAGE_KEY = 'listen_together_volume';
@@ -149,63 +171,134 @@ export function setupAudioPlayer() {
   const audio = elements.audioPlayer;
   restoreSavedVolume();
 
+  // 默认进入房间尝试自动播放，并全局监听任意首次用户操作无感解锁音频
+  state.audioUnlocked = true;
+  const autoUnlock = () => {
+    unlockAudio();
+  };
+  window.addEventListener('pointerdown', autoUnlock, { once: true, passive: true });
+  window.addEventListener('keydown', autoUnlock, { once: true, passive: true });
+
   // 1. 本地平滑推进进度（依赖原生 timeupdate，无需依赖每秒 WebSocket 全量推送）
   audio.addEventListener('timeupdate', () => {
     if (!state.isSeekingLocally && state.roomState && state.roomState.currentSong) {
       updateProgressBar(audio.currentTime, state.roomState.currentSong.duration);
+    } else {
+      syncLyricsTime(audio.currentTime);
     }
   });
+
+  audio.addEventListener('play', () => {
+    startContinuousClock();
+    startLyricsRaf();
+  });
+  audio.addEventListener('pause', () => {
+    if (!state.roomState?.isPlaying) {
+      stopContinuousClock();
+      stopLyricsRaf();
+    }
+  });
+
+  // 客户端音频缓冲就绪握手上报（方案2：彻底消除 Hi-Res 大文件缓冲延迟导致跳过前奏的缺陷）
+  const checkAndReportBufferReady = () => {
+    const room = state.roomState;
+    const currentSong = room?.currentSong;
+    if (!room || !room.isPlaying || !currentSong || !audio || audio.dataset.uid !== currentSong.uid) return;
+    if (audio.readyState < 2) return;
+    if (state.bufferedReadySongUid === currentSong.uid) return;
+
+    state.bufferedReadySongUid = currentSong.uid;
+    if (state.socket && state.currentRoomId) {
+      state.socket.emit('media_buffer_ready', {
+        roomId: state.currentRoomId,
+        songUid: currentSong.uid
+      });
+    }
+  };
 
   // 2. 音频加载缓冲就绪：自动按房间锚点时间对齐起播位置（解决客户端加载耗时差异）
   const onMetadataLoaded = () => {
     reportMissingDuration();
-    if (state.roomState && state.roomState.isPlaying) {
-      const elapsed = Math.max(0, (Date.now() - (state.anchorTimestamp || Date.now())) / 1000);
-      const targetSeconds = (state.anchorSeconds || 0) + elapsed;
-      const songDuration = state.roomState.currentSong?.duration || audio.duration || Infinity;
-      const boundedTarget = Math.min(targetSeconds, songDuration);
-
-      if (boundedTarget > 0.3 && Math.abs(audio.currentTime - boundedTarget) > 0.3) {
-        console.log(`[Audio] Buffer ready, aligning to room anchor playhead: ${boundedTarget.toFixed(2)}s`);
-        try {
-          audio.currentTime = boundedTarget;
-        } catch (e) {
-          console.warn('[Audio] Failed to set currentTime on buffer ready:', e);
-        }
-      }
-    } else if (state.pendingSeekTime > 0) {
+    checkAndReportBufferReady();
+    if (state.pendingSeekTime > 0) {
       try {
         audio.currentTime = state.pendingSeekTime;
       } catch (e) {}
       state.pendingSeekTime = 0;
     }
+    if (state.roomState && state.roomState.isPlaying) {
+      const now = getEstimatedServerTime();
+      const anchor = state.anchorTimestamp || now;
+      if (now < anchor) {
+        // 仍处于切歌未来锚点缓冲等待期，保持在 0 秒等待起播，避免跳过前几秒
+        try {
+          audio.currentTime = 0;
+        } catch (e) {}
+        updateProgressBar(0, state.roomState.currentSong?.duration || audio.duration);
+        return;
+      }
+      const elapsed = Math.max(0, (now - anchor) / 1000);
+      const targetSeconds = (state.anchorSeconds || 0) + elapsed;
+      const songDuration = state.roomState.currentSong?.duration || audio.duration || Infinity;
+      const boundedTarget = Math.min(targetSeconds, songDuration);
+
+      // 避免 Hi-Res 大文件下载耗时较长导致首次开播强制跳过前奏：
+      // 当本地音频刚载入尚未出声（currentTime === 0），且理论目标处于前 12 秒缓冲窗口内，
+      // 保持在 0 秒起播，绝不截断前奏！
+      const isFreshSongStart = audio.currentTime === 0 && (!state.anchorSeconds || state.anchorSeconds === 0) && boundedTarget < 12;
+      const effectiveTarget = isFreshSongStart ? 0 : boundedTarget;
+
+      if (effectiveTarget > 0.3 && Math.abs(audio.currentTime - effectiveTarget) > 0.3) {
+        console.log(`[Audio] Buffer ready, aligning to room anchor playhead: ${effectiveTarget.toFixed(2)}s`);
+        try {
+          audio.currentTime = effectiveTarget;
+        } catch (e) {
+          console.warn('[Audio] Failed to set currentTime on buffer ready:', e);
+        }
+      }
+
+      // 缓冲就绪且锚点等待已到达时，若音频仍处于暂停状态，确保自动触发起播
+      if (audio.paused && state.audioUnlocked) {
+        audio.play().then(() => {
+          updateVinylAnimation(true);
+        }).catch(err => {
+          console.warn('[Audio] Buffer ready playback blocked:', err);
+        });
+      }
+    }
   };
   audio.addEventListener('loadedmetadata', onMetadataLoaded);
   audio.addEventListener('canplay', onMetadataLoaded);
+  audio.addEventListener('canplaythrough', checkAndReportBufferReady);
 
-  // 3. 直链防盗链/跨域/时效失效容灾降级：自动回退至后端 Partial Content 代理流，
-  //    同时把失效直链上报给服务端，由服务端重新解析后下发给房间内全体成员。
+  // 3. 直链防盗链/跨域/时效失效容灾降级：静默向服务端请求交换新直链，
+  //    同时客户端时钟保持持续推进，并可回退至代理流无缝过渡
   audio.addEventListener('error', (e) => {
     console.warn('[Audio] Playback error encountered on src:', audio.src, audio.error);
     const currentSong = state.roomState?.currentSong;
     if (!currentSong) return;
     const failedSrc = audio.currentSrc || audio.src || '';
-    const failedDirectUrl = !state.usingStreamProxy && currentSong.url && failedSrc === currentSong.url
-      ? currentSong.url : '';
-    if (failedDirectUrl) reportBrokenUrl(currentSong, failedDirectUrl);
+    
+    // 静默向服务端请求交换新直链
+    reportBrokenUrl(currentSong, failedSrc || currentSong.url);
 
     if (!state.usingStreamProxy) {
       console.log('[Audio] Direct stream failed or blocked, falling back to backend stream proxy for:', currentSong.name);
       state.usingStreamProxy = true;
-      const proxyUrl = currentSong.streamUrl || `/api/stream?id=${currentSong.id}&bitrate=${state.roomState?.bitrate || 320000}`;
+      const level = state.roomState?.level || (state.roomState?.bitrate >= 1999000 ? 'hires' : (state.roomState?.bitrate > 320000 ? 'lossless' : (state.roomState?.bitrate > 128000 ? 'exhigh' : 'standard')));
+      const proxyUrl = currentSong.streamUrl || `/api/stream?id=${currentSong.id}&level=${level}&br=${state.roomState?.bitrate || 320000}`;
+      
+      const now = getEstimatedServerTime();
+      const elapsed = Math.max(0, (now - (state.anchorTimestamp || now)) / 1000);
+      const targetSeconds = Math.min((state.anchorSeconds || 0) + elapsed, currentSong.duration || Infinity);
+      state.pendingSeekTime = targetSeconds;
+
       audio.src = proxyUrl;
       audio.load();
       if (state.roomState.isPlaying) {
-        audio.play().catch(() => elements.autoplayBanner.classList.remove('hidden'));
+        audio.play().catch(() => {});
       }
-      showToast('直链加载异常，已自动无缝切换至高可用代理通道', 'info');
-    } else {
-      showToast(`《${currentSong.name}》直链与代理通道均不可用，建议切歌`, 'error');
+      // 静默切换，不使用 showToast 扰民
     }
   });
 
@@ -259,26 +352,123 @@ export function setupAudioPlayer() {
     }
   });
 
-  // 自动播放横幅开启声音按钮
-  elements.enableAudioBtn.addEventListener('click', () => {
+  elements.enableAudioBtn?.addEventListener('click', () => {
     unlockAudio();
     if (state.roomState && state.roomState.isPlaying) {
-      elements.audioPlayer.play().then(() => {
-        elements.autoplayBanner.classList.add('hidden');
-      }).catch(err => console.warn('User gesture play failed:', err));
+      elements.audioPlayer.play().catch(() => {});
     }
   });
 }
 
-export function unlockAudio() {
-  if (!state.audioUnlocked) {
-    state.audioUnlocked = true;
-    const audio = elements.audioPlayer;
-    if (audio.src && state.roomState && state.roomState.isPlaying && audio.paused) {
-      audio.play().then(() => {
-        elements.autoplayBanner.classList.add('hidden');
-      }).catch(() => {});
+export function getEstimatedServerTime() {
+  return Date.now() - (state.serverTimeOffset || 0);
+}
+
+/**
+ * 调度未来起播或立即起播音频（支持切歌预留缓冲期未来锚点倒计时）
+ */
+export function schedulePlaybackStart(targetTimestamp, expectedSongUid) {
+  if (state.scheduledPlayTimer) {
+    clearTimeout(state.scheduledPlayTimer);
+    state.scheduledPlayTimer = null;
+  }
+
+  const audio = elements.audioPlayer;
+  const now = getEstimatedServerTime();
+  const waitMs = targetTimestamp ? (targetTimestamp - now) : 0;
+
+  const triggerPlay = () => {
+    const room = state.roomState;
+    if (room && room.isPlaying && (!expectedSongUid || room.currentSong?.uid === expectedSongUid)) {
+      if (state.audioUnlocked) {
+        audio.play().then(() => {
+          updateVinylAnimation(true);
+        }).catch(err => {
+          console.warn('[Audio] Scheduled playback blocked by browser policy:', err);
+          // 浏览器策略拦截保护：全局监听下一次用户交互立即解冻音频
+          const unblockOnGesture = () => {
+            if (state.roomState?.isPlaying && audio.paused) {
+              audio.play().then(() => updateVinylAnimation(true)).catch(() => {});
+            }
+          };
+          window.addEventListener('pointerdown', unblockOnGesture, { once: true, capture: true });
+          window.addEventListener('keydown', unblockOnGesture, { once: true, capture: true });
+        });
+      }
     }
+  };
+
+  if (waitMs > 50) {
+    // 处于未来锚点缓冲等待窗口：立即暂停音频并保持 currentTime=0，彻底避免缓冲期漏出前奏声音！
+    try {
+      audio.pause();
+      audio.currentTime = 0;
+    } catch (e) {}
+    updateVinylAnimation(false);
+
+    state.scheduledPlayTimer = setTimeout(() => {
+      state.scheduledPlayTimer = null;
+      triggerPlay();
+    }, waitMs);
+  } else {
+    // 锚点时间已到达：立即起播
+    triggerPlay();
+  }
+}
+
+export function unlockAudio() {
+  state.audioUnlocked = true;
+  const audio = elements.audioPlayer;
+  if (audio && audio.src && state.roomState && state.roomState.isPlaying && audio.paused) {
+    const now = getEstimatedServerTime();
+    if (now >= (state.anchorTimestamp || now)) {
+      audio.play().then(() => {
+        updateVinylAnimation(true);
+      }).catch(() => {});
+    } else {
+      schedulePlaybackStart(state.anchorTimestamp, state.roomState.currentSong?.uid);
+    }
+  }
+}
+
+/**
+ * 客户端持续时钟推进器（确保在直链失效换源、网络缓冲、后台静音等各种状态下，时钟永不停歇）
+ */
+let continuousClockTimer = null;
+
+export function startContinuousClock() {
+  if (continuousClockTimer) return;
+  const tick = () => {
+    if (state.roomState && state.roomState.isPlaying && state.roomState.currentSong) {
+      if (!state.isSeekingLocally) {
+        const now = getEstimatedServerTime();
+        const isLeadIn = now < (state.anchorTimestamp || now);
+        if (!isLeadIn) {
+          const nowServerSec = state.anchorSeconds + Math.max(0, (now - state.anchorTimestamp) / 1000);
+          const duration = state.roomState.currentSong.duration || elements.audioPlayer?.duration || 0;
+          const bounded = duration > 0 ? Math.min(nowServerSec, duration) : nowServerSec;
+
+          const audio = elements.audioPlayer;
+          // 若原生 audio 正常播放且未暂停未缓冲，采用 audio.currentTime 避免视觉抖动；
+          // 若正在换源缓冲、网络加载或暂停，客户端时钟继续平滑推进，绝不停止！
+          const isAudioPlayingNormally = audio && !audio.paused && !audio.seeking && audio.readyState >= 2;
+          const displaySec = isAudioPlayingNormally && Math.abs(audio.currentTime - bounded) < 1.5
+            ? audio.currentTime
+            : bounded;
+
+          updateProgressBar(displaySec, duration);
+        }
+      }
+    }
+    continuousClockTimer = requestAnimationFrame(tick);
+  };
+  continuousClockTimer = requestAnimationFrame(tick);
+}
+
+export function stopContinuousClock() {
+  if (continuousClockTimer) {
+    cancelAnimationFrame(continuousClockTimer);
+    continuousClockTimer = null;
   }
 }
 
@@ -291,6 +481,7 @@ export function updateProgressBar(currentSec, totalSec) {
   const percent = tot > 0 ? Math.min(100, (cur / tot) * 100) : 0;
   elements.progressBarFill.style.width = `${percent}%`;
   elements.progressBarThumb.style.left = `${percent}%`;
+  syncLyricsTime(currentSec);
 }
 
 export function updateVinylAnimation(isPlaying) {
@@ -322,6 +513,10 @@ export function handlePlaybackSync(syncData) {
   state.roomState.isPlaying = isPlaying;
   state.anchorSeconds = anchorSeconds !== undefined ? anchorSeconds : (currentSeconds || 0);
   state.anchorTimestamp = anchorTimestamp || syncData.timestamp || Date.now();
+  const sTime = syncData.serverTime || syncData.timestamp;
+  if (sTime) {
+    state.serverTimeOffset = Date.now() - sTime;
+  }
 
   const audio = elements.audioPlayer;
   const currentSong = state.roomState.currentSong;
@@ -331,9 +526,28 @@ export function handlePlaybackSync(syncData) {
     const isNotSeeking = !audio.seeking && !state.isSeekingLocally;
     const seekCooldown = Date.now() - state.lastSeekTimestamp > 2500;
 
+    const now = getEstimatedServerTime();
+    const isLeadIn = isPlaying && now < state.anchorTimestamp;
+
+    if (isLeadIn) {
+      // 处于未来锚点缓冲等待窗口：保持 currentTime=0，等待倒计时触发起播
+      updateProgressBar(0, duration || currentSong.duration);
+      updateVinylAnimation(false);
+      elements.playPauseBtn.textContent = '⏸';
+      // 若当前已有针对本曲的起播定时器，避免重复 pause() 打断已建立的加载流程
+      if (!state.scheduledPlayTimer) {
+        try {
+          audio.pause();
+          audio.currentTime = 0;
+        } catch (e) {}
+        schedulePlaybackStart(state.anchorTimestamp, currentSong.uid);
+      }
+      return;
+    }
+
     // 计算当前服务端理论锚点播放进度
     const nowServerSec = isPlaying
-      ? state.anchorSeconds + Math.max(0, (Date.now() - state.anchorTimestamp) / 1000)
+      ? state.anchorSeconds + Math.max(0, (now - state.anchorTimestamp) / 1000)
       : state.anchorSeconds;
 
     if (isReady && isNotSeeking && seekCooldown) {
@@ -348,13 +562,18 @@ export function handlePlaybackSync(syncData) {
     }
 
     // 播放/暂停状态对齐
-    if (isPlaying && audio.paused && state.audioUnlocked) {
-      audio.play().catch(err => {
-        console.warn('[Audio] Autoplay blocked:', err);
-        elements.autoplayBanner.classList.remove('hidden');
-      });
-    } else if (!isPlaying && !audio.paused) {
-      audio.pause();
+    if (isPlaying) {
+      startContinuousClock();
+      if (audio.paused && state.audioUnlocked) {
+        audio.play().catch(err => {
+          console.warn('[Audio] Autoplay blocked:', err);
+        });
+      }
+    } else {
+      stopContinuousClock();
+      if (!audio.paused) {
+        audio.pause();
+      }
     }
 
     elements.playPauseBtn.textContent = isPlaying ? '⏸' : '▶';

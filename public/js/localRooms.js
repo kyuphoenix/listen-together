@@ -7,7 +7,7 @@
  */
 
 import { elements } from './state.js';
-import { escapeHtml, formatRelativeTime, showToast } from './utils.js';
+import { escapeHtml, formatRelativeTime, showToast, formatBitrateLevel } from './utils.js';
 import { unlockAudio } from './audioPlayer.js';
 import { joinRoom } from './room.js';
 
@@ -49,7 +49,7 @@ export function getLocalJoinedRooms() {
 /**
  * 记录或更新房间至本地 (根据角色自动分流：房主入“我的房间”，成员/管理入“我加入过的房间”)
  */
-export function saveRoomRecord({ id, name, role, isTemporary, bitrate, hasPassword }) {
+export function saveRoomRecord({ id, name, role, isTemporary, level, bitrate, hasPassword }) {
   if (!id) return;
   const upperId = id.toUpperCase();
   const isOwner = role === 'owner';
@@ -66,6 +66,7 @@ export function saveRoomRecord({ id, name, role, isTemporary, bitrate, hasPasswo
         name: name || (existingIdx !== -1 ? createdList[existingIdx].name : `房间 ${upperId}`),
         role: 'owner',
         isTemporary: isTemporary !== undefined ? Boolean(isTemporary) : (existingIdx !== -1 ? createdList[existingIdx].isTemporary : false),
+        level: level || (existingIdx !== -1 ? createdList[existingIdx].level : undefined),
         bitrate: bitrate || (existingIdx !== -1 ? createdList[existingIdx].bitrate : 320000),
         hasPassword: Boolean(hasPassword),
         lastVisited: Date.now()
@@ -95,6 +96,7 @@ export function saveRoomRecord({ id, name, role, isTemporary, bitrate, hasPasswo
         name: name || (existingIdx !== -1 ? joinedList[existingIdx].name : `房间 ${upperId}`),
         role: role || (existingIdx !== -1 ? joinedList[existingIdx].role : 'member'),
         isTemporary: isTemporary !== undefined ? Boolean(isTemporary) : (existingIdx !== -1 ? joinedList[existingIdx].isTemporary : false),
+        level: level || (existingIdx !== -1 ? joinedList[existingIdx].level : undefined),
         bitrate: bitrate || (existingIdx !== -1 ? joinedList[existingIdx].bitrate : 320000),
         hasPassword: Boolean(hasPassword),
         lastVisited: Date.now()
@@ -199,8 +201,7 @@ function renderCreatedRoomsList() {
 
       <div class="my-room-footer">
         <div class="my-room-tags">
-          <span class="tag-chip">${r.isTemporary ? '⚡临时' : '💾长期'}</span>
-          <span class="tag-chip">🎧${r.bitrate >= 1999000 ? 'Hi-Res' : `${Math.round((r.bitrate || 320000) / 1000)}k`}</span>
+          <span class="tag-chip">🎧 ${formatBitrateLevel(r.level || r.bitrate)}</span>
         </div>
         <button class="btn btn-primary btn-xs btn-enter-room" data-id="${r.id}">进入管理 ➔</button>
       </div>
@@ -265,8 +266,7 @@ function renderJoinedRoomsList() {
 
       <div class="my-room-footer">
         <div class="my-room-tags">
-          <span class="tag-chip">${r.isTemporary ? '⚡临时' : '💾长期'}</span>
-          <span class="tag-chip">🎧${r.bitrate >= 1999000 ? 'Hi-Res' : `${Math.round((r.bitrate || 320000) / 1000)}k`}</span>
+          <span class="tag-chip">🎧 ${formatBitrateLevel(r.level || r.bitrate)}</span>
         </div>
         <button class="btn btn-primary btn-xs btn-enter-room" data-id="${r.id}">立即进入 ➔</button>
       </div>

@@ -16,7 +16,7 @@ module.exports = function setupGuestRoutes(app, io, roomManager) {
         affected.add(room);
       }
     }
-    io.to(channel).emit('guest_updated', { username });
+    io.to(channel).emit('guest_updated', { username, userId: id });
     for (const room of affected) io.to(`room:${room.id}`).emit('room_state', roomManager.getRoomState(room));
   }));
 };

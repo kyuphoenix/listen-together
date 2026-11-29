@@ -17,7 +17,7 @@ async function browserHistory() {
   const module = new vm.SourceTextModule(fs.readFileSync(file, 'utf8'), { context, identifier: file });
   const noop = () => {};
   const dependencies = {
-    './state.js': { elements: {} }, './utils.js': { escapeHtml: noop, formatRelativeTime: noop, showToast: noop },
+    './state.js': { elements: {} }, './utils.js': { escapeHtml: noop, formatRelativeTime: noop, showToast: noop, formatBitrateLevel: noop },
     './audioPlayer.js': { unlockAudio: noop }, './room.js': { joinRoom: noop }
   };
   await module.link(name => {
@@ -47,7 +47,8 @@ async function browserAudioPlayer() {
     './utils.js': { formatTime: noop, showToast: noop },
     './room.js': { joinRoom: noop },
     './playlist.js': { renderPlaylist: noop },
-    './localRooms.js': { saveJoinedRoom: noop }
+    './localRooms.js': { saveJoinedRoom: noop },
+    './lyrics.js': { syncLyricsTime: noop, startLyricsRaf: noop, stopLyricsRaf: noop }
   };
   await module.link(name => {
     const exports = dependencies[name] || {};

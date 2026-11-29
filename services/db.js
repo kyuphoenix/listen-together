@@ -34,6 +34,7 @@ class DatabaseService {
         current_index INTEGER NOT NULL DEFAULT -1,
         anchor_seconds REAL NOT NULL DEFAULT 0,
         loop_mode TEXT NOT NULL DEFAULT 'list',
+        vote_threshold INTEGER NOT NULL DEFAULT 50,
         is_visible INTEGER NOT NULL DEFAULT 1,
         bitrate INTEGER NOT NULL DEFAULT 320000,
         password_hash TEXT,
@@ -44,6 +45,10 @@ class DatabaseService {
         updated_at INTEGER NOT NULL
       );
     `);
+
+    try {
+      this.db.exec("ALTER TABLE rooms ADD COLUMN vote_threshold INTEGER NOT NULL DEFAULT 50;");
+    } catch {}
 
     // 2. 管理员 Token 认证会话表
     this.db.exec(`
@@ -96,10 +101,10 @@ class DatabaseService {
     this.stmtUpsertRoom = this.db.prepare(`
       INSERT INTO rooms (
         id, name, created_at, last_joined_at, owner_user_id, admin_user_ids,
-        playlist, current_index, anchor_seconds, loop_mode, is_visible,
+        playlist, current_index, anchor_seconds, loop_mode, vote_threshold, is_visible,
         bitrate, password_hash, has_password, version, saved_state, updated_at
       ) VALUES (
-        ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+        ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
       ) ON CONFLICT(id) DO UPDATE SET
         name = excluded.name,
         last_joined_at = excluded.last_joined_at,
@@ -110,6 +115,7 @@ class DatabaseService {
         current_index = excluded.current_index,
         anchor_seconds = excluded.anchor_seconds,
         loop_mode = excluded.loop_mode,
+        vote_threshold = excluded.vote_threshold,
         is_visible = excluded.is_visible,
         bitrate = excluded.bitrate,
         password_hash = excluded.password_hash,
@@ -146,6 +152,8 @@ class DatabaseService {
         payload = excluded.payload, resolved_at = excluded.resolved_at
     `);
     this.stmtSelectSongUrl = this.db.prepare('SELECT * FROM song_urls WHERE id = ? AND br = ?');
+    this.stmtDeleteSongAudio = this.db.prepare('DELETE FROM song_urls WHERE id = ? AND br = ?');
+    this.stmtClearSongAudios = this.db.prepare('DELETE FROM song_urls WHERE id = ?');
     this.stmtPruneSongUrls = this.db.prepare('DELETE FROM song_urls WHERE resolved_at < ?');
     this.stmtClearSongs = this.db.prepare('DELETE FROM songs');
     this.stmtClearSongUrls = this.db.prepare('DELETE FROM song_urls');
@@ -170,6 +178,7 @@ class DatabaseService {
         currentIndex: typeof r.current_index === 'number' ? r.current_index : -1,
         anchorSeconds: typeof r.anchor_seconds === 'number' ? r.anchor_seconds : 0,
         loopMode: r.loop_mode || 'list',
+        voteThreshold: typeof r.vote_threshold === 'number' ? r.vote_threshold : 50,
         isVisible: r.is_visible !== 0,
         isTemporary: false,
         bitrate: r.bitrate || 320000,
@@ -226,6 +235,7 @@ class DatabaseService {
           cIndex,
           anchorSec,
           room.loopMode || 'list',
+          typeof room.voteThreshold === 'number' ? room.voteThreshold : 50,
           isVis,
           room.bitrate || 320000,
           passHash,
@@ -428,6 +438,22 @@ class DatabaseService {
       this.stmtUpsertSongUrl.run(String(id), Number(br), JSON.stringify(payload), resolvedAt);
     } catch (e) {
       console.error('[DatabaseService] Failed to save song url:', e.message);
+    }
+  }
+
+  deleteSongAudio(id, br) {
+    try {
+      this.stmtDeleteSongAudio.run(String(id), Number(br));
+    } catch (e) {
+      console.error('[DatabaseService] Failed to delete song url:', e.message);
+    }
+  }
+
+  clearSongAudios(id) {
+    try {
+      this.stmtClearSongAudios.run(String(id));
+    } catch (e) {
+      console.error('[DatabaseService] Failed to clear song urls:', e.message);
     }
   }
 

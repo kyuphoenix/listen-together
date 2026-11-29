@@ -116,6 +116,22 @@ class SongStore {
     return payload;
   }
 
+  deleteAudio(id, br) {
+    const key = safeId(id);
+    if (!key) return;
+    if (br !== undefined && br !== null) {
+      this.urls.delete(this._key(key, br));
+      db.deleteSongAudio(key, br);
+    } else {
+      for (const mapKey of Array.from(this.urls.keys())) {
+        if (mapKey.startsWith(`${key}|`)) {
+          this.urls.delete(mapKey);
+        }
+      }
+      db.clearSongAudios(key);
+    }
+  }
+
   /** 定期清理过旧直链，避免长期累积。 */
   prune(maxAgeMs = 7 * 24 * 3600 * 1000) {
     const before = Date.now() - maxAgeMs;

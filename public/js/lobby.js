@@ -3,7 +3,7 @@
  */
 
 import { state, elements } from './state.js';
-import { escapeHtml, showToast } from './utils.js';
+import { escapeHtml, showToast, formatBitrateLevel } from './utils.js';
 import { unlockAudio } from './audioPlayer.js';
 import { joinRoom } from './room.js';
 import { requireNickname } from './guest.js';
@@ -50,8 +50,8 @@ export function renderActiveRooms(rooms) {
         </div>
       </div>
       <div class="room-card-meta">
-        <span>👥 ${r.memberCount} 人 · ${r.isTemporary ? '⚡临时' : '💾长期'}</span>
-        <span>🎧 ${r.bitrate >= 1999000 ? 'Hi-Res' : `${Math.round((r.bitrate || 320000) / 1000)}k`}</span>
+        <span>👥 ${r.memberCount} 人</span>
+        <span>🎧 ${formatBitrateLevel(r.level || r.bitrate)}</span>
       </div>
     `;
 
@@ -66,6 +66,36 @@ export function renderActiveRooms(rooms) {
 }
 
 export function setupLobbyListeners() {
+  // 弹窗显隐控制
+  elements.openCreateRoomModalBtn?.addEventListener('click', () => {
+    elements.createRoomModal?.classList.remove('hidden');
+    elements.createRoomName?.focus();
+  });
+  elements.closeCreateRoomModalBtn?.addEventListener('click', () => {
+    elements.createRoomModal?.classList.add('hidden');
+  });
+  elements.createRoomModal?.addEventListener('click', (e) => {
+    if (e.target === elements.createRoomModal) elements.createRoomModal.classList.add('hidden');
+  });
+
+  elements.openJoinRoomModalBtn?.addEventListener('click', () => {
+    elements.joinRoomModal?.classList.remove('hidden');
+    elements.joinRoomId?.focus();
+  });
+  elements.closeJoinRoomModalBtn?.addEventListener('click', () => {
+    elements.joinRoomModal?.classList.add('hidden');
+  });
+  elements.joinRoomModal?.addEventListener('click', (e) => {
+    if (e.target === elements.joinRoomModal) elements.joinRoomModal.classList.add('hidden');
+  });
+
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') {
+      elements.createRoomModal?.classList.add('hidden');
+      elements.joinRoomModal?.classList.add('hidden');
+    }
+  });
+
   // 刷新大厅活跃房间
   elements.refreshRoomsBtn.addEventListener('click', loadActiveRooms);
 
@@ -76,6 +106,13 @@ export function setupLobbyListeners() {
       if (elements.createRoomNeedPwd.checked) {
         elements.createRoomPassword?.focus();
       }
+    }
+  });
+
+  // 投票通过率拖动条数值显示
+  elements.createRoomVoteThreshold?.addEventListener('input', (e) => {
+    if (elements.createRoomVoteThresholdVal) {
+      elements.createRoomVoteThresholdVal.textContent = `${e.target.value}%`;
     }
   });
 
@@ -91,7 +128,12 @@ export function setupLobbyListeners() {
     const roomName = elements.createRoomName.value.trim();
     const isTemporary = elements.createRoomType.value === 'true';
     const isVisible = elements.createRoomVisible.value === 'true';
-    const bitrate = parseInt(elements.createRoomBitrate.value);
+    const levelVal = elements.createRoomBitrate.value;
+    const levelMap = { standard: 128000, exhigh: 320000, lossless: 999000, hires: 1999000 };
+    const level = levelMap[levelVal] ? levelVal : (parseInt(levelVal) > 999000 ? 'hires' : parseInt(levelVal) > 320000 ? 'lossless' : parseInt(levelVal) > 128000 ? 'exhigh' : 'standard');
+    const bitrate = levelMap[level] || parseInt(levelVal) || 320000;
+    const loopMode = elements.createRoomPlayMode?.value || 'list';
+    const voteThreshold = parseInt(elements.createRoomVoteThreshold?.value) || 50;
     const needPassword = elements.createRoomNeedPwd?.checked;
     const password = needPassword ? elements.createRoomPassword.value.trim() : undefined;
 
@@ -100,11 +142,15 @@ export function setupLobbyListeners() {
     }
 
     unlockAudio();
+    elements.createRoomModal?.classList.add('hidden');
     requireNickname(() => state.socket.emit('create_room', {
       roomName: roomName || undefined,
       isTemporary,
       isVisible,
+      level,
       bitrate,
+      loopMode,
+      voteThreshold,
       password: password || undefined
     }));
   });
@@ -119,6 +165,7 @@ export function setupLobbyListeners() {
     }
 
     unlockAudio();
+    elements.joinRoomModal?.classList.add('hidden');
     joinRoom(roomId, password);
   });
 
@@ -147,4 +194,5 @@ export function setupLobbyListeners() {
 
   elements.randomRoomBtn?.addEventListener('click', handleRandomJoin);
   elements.randomRoomTopBtn?.addEventListener('click', handleRandomJoin);
+  elements.randomRoomHeroBtn?.addEventListener('click', handleRandomJoin);
 }

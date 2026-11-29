@@ -4,7 +4,7 @@ import { setupAudioPlayer, restoreSavedVolume, handlePlaybackSync, applyRefreshe
 import { setupSearchListeners } from './search.js';
 import { setupImportListeners } from './importPlaylist.js';
 import { setupLobbyListeners, loadActiveRooms, renderActiveRooms } from './lobby.js';
-import { setupRoomListeners, renderRoomState, joinRoom } from './room.js';
+import { setupRoomListeners, renderRoomState, joinRoom, handleVoteStarted, handleVoteProgress, handleVoteEnded, resetVoteModal } from './room.js';
 import { setupAdminListeners, checkAdminAuth } from './admin.js';
 import { removeJoinedRoom, removeCreatedRoom } from './localRooms.js';
 import { applyGuest, editNickname, initializeGuest, setupGuestListeners } from './guest.js';
@@ -63,8 +63,6 @@ async function handleRoute() {
   if (invitation) {
     elements.joinRoomId.value = invitation;
     joinRoom(invitation);
-  } else if (!state.username) {
-    editNickname();
   }
 }
 
@@ -83,8 +81,9 @@ function resetSnapshot() {
   elements.audioPlayer.load();
   elements.roomSettingsModal.classList.add('hidden');
   elements.membersModal.classList.add('hidden');
+  resetVoteModal();
   if (elements.importDialog?.open) elements.importDialog.close();
-  elements.autoplayBanner.classList.add('hidden');
+  elements.autoplayBanner?.classList?.add('hidden');
   updateRecoveryButton();
 }
 
@@ -146,6 +145,9 @@ function setupSocketListeners() {
   socket.on('song_url_prefetched', applyPrefetchedSongUrl);
   socket.on('rooms_updated', renderActiveRooms);
   socket.on('song_changed', ({ currentSong }) => showToast(`🎵 开始播放：《${currentSong.name}》`));
+  socket.on('vote_started', handleVoteStarted);
+  socket.on('vote_progress', handleVoteProgress);
+  socket.on('vote_ended', handleVoteEnded);
   socket.on('system_notice', ({ message }) => showToast(message));
   socket.on('error_message', ({ message, code, roomId }) => {
     if (roomId && (code === 'ROOM_DELETED' || code === 'ROOM_NOT_FOUND')) {

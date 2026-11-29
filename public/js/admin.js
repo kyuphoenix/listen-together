@@ -98,7 +98,8 @@ function applyApiSnapshot(api) {
   };
   elements.cfgSearchProvider.value = api.searchProvider || 'enhanced';
   elements.cfgDownloadProvider.value = api.downloadProvider || 'enhanced';
-  elements.cfgPreferBitrate.value = api.preferBitrate || 320000;
+  const levelMap = { 128000: 'standard', 320000: 'exhigh', 999000: 'lossless', 1999000: 'hires' };
+  elements.cfgPreferBitrate.value = api.preferLevel || levelMap[api.preferBitrate] || api.preferBitrate || 'exhigh';
   elements.cfgEnableUnblock.checked = savedApi.enableUnblockMatch;
   elements.cfgChkszBaseUrl.value = api.chkszBaseUrl || 'https://api.chksz.com';
   elements.cfgChkszApiKeyStatus.textContent = api.hasChkszApiKey ? '已配置' : '未配置';
@@ -147,7 +148,11 @@ export function setupAdminListeners() {
   elements.saveConfigBtn.addEventListener('click', async () => {
     if (!savedApi || elements.saveConfigBtn.disabled) return;
     const { searchProvider, downloadProvider, usesEnhanced, usesChksz } = providerSelection();
-    const api = { searchProvider, downloadProvider, preferBitrate: Number(elements.cfgPreferBitrate.value) };
+    const prefVal = elements.cfgPreferBitrate.value;
+    const levelToBr = { standard: 128000, exhigh: 320000, lossless: 999000, hires: 1999000 };
+    const preferLevel = levelToBr[prefVal] ? prefVal : 'exhigh';
+    const preferBitrate = levelToBr[prefVal] || Number(prefVal) || 320000;
+    const api = { searchProvider, downloadProvider, preferLevel, preferBitrate };
     if (downloadProvider === 'enhanced') api.enableUnblockMatch = elements.cfgEnableUnblock.checked;
     if (usesEnhanced) {
       const cookie = elements.cfgCookie.value.trim();
@@ -174,11 +179,18 @@ export function setupAdminListeners() {
       api.clearChkszApiKey = true;
     }
     clearCredentialDrafts();
+    if (elements.cfgPort) {
+      const p = parseInt(elements.cfgPort.value, 10);
+      if (isNaN(p) || p < 1 || p > 65535) {
+        return showToast('运行端口必须是 1 到 65535 之间的整数', 'error');
+      }
+    }
     let newAdminPath = elements.cfgAdminPath ? elements.cfgAdminPath.value.trim().replace(/^[#/]+/, '').replace(/[#/]+$/, '') : '';
     if (newAdminPath.startsWith('admin/')) {
       newAdminPath = newAdminPath.slice(6).replace(/^[#/]+/, '').replace(/[#/]+$/, '');
     }
     const payload = {
+      port: elements.cfgPort ? (parseInt(elements.cfgPort.value, 10) || 3000) : 3000,
       adminPath: newAdminPath || 'admin',
       api,
       room: {
@@ -337,6 +349,9 @@ export async function loadAdminDashboardData() {
       const cfg = dataCfg.config;
       if (elements.cfgAdminPath) {
         elements.cfgAdminPath.value = cfg.adminPath || 'admin';
+      }
+      if (elements.cfgPort) {
+        elements.cfgPort.value = cfg.port || 3000;
       }
       applyApiSnapshot(cfg.api);
       elements.cfgDefaultRoomName.value = cfg.room?.defaultRoomName || '🎵 默认音乐大厅';

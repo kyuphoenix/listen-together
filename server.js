@@ -24,7 +24,9 @@ const io = new Server(server, {
   }
 });
 
-const PORT = process.env.PORT || 3000;
+const envPort = process.env.PORT !== undefined && process.env.PORT !== '' ? parseInt(process.env.PORT, 10) : undefined;
+const configPort = configService.getRawConfig().port;
+const PORT = Number.isInteger(envPort) ? envPort : (Number.isInteger(configPort) ? configPort : 3000);
 
 // 中间件与静态文件
 app.use(express.json());

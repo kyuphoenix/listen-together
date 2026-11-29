@@ -64,6 +64,7 @@ function isObject(value) {
 }
 
 const DEFAULT_CONFIG = {
+  port: 3000,
   adminPassword: process.env.ADMIN_PASSWORD || 'admin',
   adminPasswordHash: null,
   adminPath: process.env.ADMIN_PATH || 'admin', // 部署者可自定义管理后台访问路径，默认访问 /admin/admin
@@ -113,13 +114,17 @@ class ConfigService {
     try {
       const exists = fs.existsSync(CONFIG_FILE);
       const parsed = exists ? JSON.parse(fs.readFileSync(CONFIG_FILE, 'utf8')) : {};
+      const rawPort = parseInt(parsed.port, 10);
+      const port = Number.isInteger(rawPort) && rawPort >= 1 && rawPort <= 65535 ? rawPort : DEFAULT_CONFIG.port;
       const next = {
         ...DEFAULT_CONFIG, ...parsed,
+        port,
         adminPath: this.normalizePath(parsed.adminPath) || DEFAULT_CONFIG.adminPath,
         api: { ...DEFAULT_CONFIG.api, ...parsed.api, cookie: '', chkszApiKey: '', chkszBaseUrl: CHKSZ_BASE_URL },
         room: { ...DEFAULT_CONFIG.room, ...parsed.room }
       };
       const needsSave = !exists || !next.adminPasswordHash || Object.hasOwn(parsed, 'adminPassword') ||
+        !Object.hasOwn(parsed, 'port') ||
         ['cookie', 'chkszApiKey', 'chkszBaseUrl', 'hasChkszApiKey', 'clearChkszApiKey'].some(key => Object.hasOwn(parsed.api || {}, key));
       if (!next.adminPasswordHash) next.adminPasswordHash = this.hashPassword(next.adminPassword);
       delete next.adminPassword;
@@ -181,7 +186,7 @@ class ConfigService {
     const { adminPassword, adminPasswordHash, api: { cookie, chkszApiKey, ...api }, room, ...safeConfig } = this.config;
     // Do not echo userinfo or query strings from a legacy, manually edited URL.
     try { normalizeUpstreamUrl(api.customApiUrl); } catch { api.customApiUrl = ''; }
-    return { ...safeConfig, room: { ...room }, api: { ...api, hasCookie: Boolean(cookie), chkszBaseUrl: CHKSZ_BASE_URL, hasChkszApiKey: Boolean(chkszApiKey) } };
+    return { ...safeConfig, port: this.config.port || 3000, room: { ...room }, api: { ...api, hasCookie: Boolean(cookie), chkszBaseUrl: CHKSZ_BASE_URL, hasChkszApiKey: Boolean(chkszApiKey) } };
   }
 
   getRawConfig() {
@@ -191,6 +196,12 @@ class ConfigService {
   updateConfig(updates) {
     if (!isObject(updates) || ('api' in updates && !isObject(updates.api)) ||
         ('room' in updates && !isObject(updates.room))) throw new ConfigValidationError('请提交有效的配置对象。');
+    if ('port' in updates) {
+      const p = parseInt(updates.port, 10);
+      if (!Number.isInteger(p) || p < 1 || p > 65535) {
+        throw new ConfigValidationError('运行端口必须是 1 到 65535 之间的整数。');
+      }
+    }
     const current = this.config;
     const patch = updates.api || {};
     const { cookie: input = '', clearCookie = false, hasCookie,
@@ -210,7 +221,8 @@ class ConfigService {
       throw new ConfigValidationError('切换上游来源前，请在本次保存中清除 Cookie 或重新输入 Cookie。');
     }
     api.cookie = clearCookie ? '' : replacement || current.api.cookie;
-    const next = { ...current, api, room: { ...current.room, ...updates.room },
+    const port = 'port' in updates ? parseInt(updates.port, 10) : (current.port || DEFAULT_CONFIG.port);
+    const next = { ...current, port, api, room: { ...current.room, ...updates.room },
       adminPath: this.normalizePath(updates.adminPath) || current.adminPath };
 
     const written = [];

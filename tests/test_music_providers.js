@@ -22,8 +22,8 @@ require.cache[sdkId] = { id: sdkId, filename: sdkId, loaded: true, exports: new 
 
 const ids = { enhanced: 83470, chksz: 78214 };
 const paths = {
-  enhanced: { search: 'cloudsearch', download: 'song/url', lyric: 'lyric', playlist: 'playlist/detail',
-    playlistAll: 'playlist/track/all', album: 'album', songDetail: 'song/detail' },
+  enhanced: { search: 'cloudsearch', download: 'song/url/v1', lyric: 'lyric', playlist: 'playlist/detail',
+    playlistAll: 'playlist/track/all', album: 'album', songDetail: 'song/detail', artistTopSong: 'artist/top/song' },
   chksz: { search: '163_search', download: '163_music', lyric: '163_lyric', playlist: '163_playlist' }
 };
 const media = (provider, id) => `https://media.invalid/${provider}/${id}.mp3`;
@@ -38,12 +38,17 @@ function fixture(provider, operation, params) {
     ? { id: 901, name: 'Long list', trackCount: 3, tracks: [song] }
     : { id: 900, name: 'Fixture list', tracks: [song] };
   if (provider === 'enhanced') {
-    if (operation === 'search') return { code: 200, result: { songs: [song], songCount: 17 } };
+    if (operation === 'artistTopSong') return { code: 200, songs: [song] };
+    if (operation === 'search') {
+      if (params.type === 10) return { code: 200, result: { albums: [{ id: 900, name: 'Fixture album', picUrl: cover, size: 10, artist: { name: 'Singer' } }], albumCount: 1 } };
+      if (params.type === 100) return { code: 200, result: { artists: [{ id: 600, name: 'Singer', picUrl: cover, albumSize: 5, musicSize: 50 }], artistCount: 1 } };
+      return { code: 200, result: { songs: [song], songCount: 17 } };
+    }
     if (operation === 'download') return { code: 200, data: [{ url: media(provider, params.id), br: 320000 }] };
     if (operation === 'lyric') return { code: 200, lrc: { lyric } };
     if (operation === 'playlistAll') return { code: 200, songs: [song, song, song] };
     if (operation === 'album') return { code: 200, album: { id: 900, name: 'Fixture album',
-      picUrl: cover, artist: { name: 'Singer' }, size: 1, songs: [song], debug: key } };
+      picUrl: cover, artist: { name: 'Singer' }, size: 1, songs: [], debug: key }, songs: [song] };
     if (operation === 'songDetail') return { code: 200, songs: [song] };
     return { code: 200, playlist };
   }
@@ -146,7 +151,7 @@ async function run({ base, request, roomManager }) {
   const publicRequest = path => json(path, { headers: { cookie: 'guest_session=browser-cookie-fixture' } });
   const searchPath = `/api/search?${new URLSearchParams({ keywords: keyword, limit: 2, page: 3 })}`;
   const searchParams = provider => ({ [provider === 'enhanced' ? 'keywords' : 'keyword']: keyword, limit: 2, offset: 4 });
-  const downloadParams = (provider, id) => provider === 'enhanced' ? { id, br: 320000 } : { id, level: 'exhigh', type: 'json' };
+  const downloadParams = (provider, id) => ({ id, level: 'exhigh', ...(provider === 'chksz' ? { type: 'json' } : {}) });
   function checkConfig(api, search, download, hasKey) {
     assert.equal(api.searchProvider, search);
     assert.equal(api.downloadProvider, download);
@@ -258,6 +263,31 @@ async function run({ base, request, roomManager }) {
 
     // 歌单详情不全时用 track/all 补全；链接类型比按钮选项优先。
     await save({ searchProvider: 'enhanced' });
+
+    // 测试专辑搜索与歌手搜索及歌手热门歌曲
+    const capResEnhanced = await publicRequest('/api/search/capabilities');
+    assert.equal(capResEnhanced.searchProvider, 'enhanced');
+    assert.equal(capResEnhanced.supportsAlbumSearch, true);
+    assert.equal(capResEnhanced.supportsArtistSearch, true);
+
+    const albumSearch = await publicRequest('/api/search?keywords=Fixture&type=album');
+    checkCall('enhanced', 'search', { keywords: 'Fixture', type: 10 });
+    assert.equal(albumSearch.success, true);
+    assert.equal(albumSearch.type, 'album');
+    assert.equal(albumSearch.albums.length, 1);
+    assert.equal(albumSearch.albums[0].name, 'Fixture album');
+
+    const artistSearch = await publicRequest('/api/search?keywords=Singer&type=artist');
+    checkCall('enhanced', 'search', { keywords: 'Singer', type: 100 });
+    assert.equal(artistSearch.success, true);
+    assert.equal(artistSearch.type, 'artist');
+    assert.equal(artistSearch.artists.length, 1);
+    assert.equal(artistSearch.artists[0].name, 'Singer');
+
+    const artistSongs = await publicRequest('/api/artist/top-songs?id=600');
+    checkCall('enhanced', 'artistTopSong', { id: 600 });
+    assert.equal(artistSongs.success, true);
+    assert.equal(artistSongs.songs.length, 1);
     const longList = await publicRequest('/api/import/preview?kind=playlist&input=901');
     checkCalls(['enhanced', 'playlist', { id: 901 }], ['enhanced', 'playlistAll', { id: 901, limit: 500, offset: 0 }]);
     assert.equal(longList.success, true);
@@ -268,6 +298,13 @@ async function run({ base, request, roomManager }) {
     checkCall('enhanced', 'album', { id: 900 });
     assert.equal(inferred.kind, 'album');
     await save({ searchProvider: 'chksz' });
+    const capResChksz = await publicRequest('/api/search/capabilities');
+    assert.equal(capResChksz.searchProvider, 'chksz');
+    assert.equal(capResChksz.supportsAlbumSearch, false);
+    assert.equal(capResChksz.supportsArtistSearch, false);
+    const chkszAlbumSearch = await publicRequest('/api/search?keywords=Fixture&type=album');
+    assert.equal(chkszAlbumSearch.success, false);
+    assert.match(chkszAlbumSearch.message, /Chksz/);
     for (const [kind, input] of [
       ['playlist', 'https://untrusted.invalid/playlist?id=1'],
       ['playlist', 'https://music.163.com/playlist?id=abc'],
