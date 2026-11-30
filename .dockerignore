@@ -1,0 +1,11 @@
+.git
+.github
+node_modules
+data
+config.json
+*.cookie
+*.chksz-key
+*.tmp
+tests
+.DS_Store
+Thumbs.db

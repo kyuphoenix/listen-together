@@ -20,6 +20,7 @@
 13. [WebSocket 实时事件交互协议全集](#十三websocket-实时事件交互协议全集)
 14. [REST API 接口规范与参数说明](#十四rest-api-接口规范与参数说明)
 15. [自动化测试套件说明](#十五自动化测试套件说明)
+16. [Docker 部署与多架构镜像构建 (GHCR)](#十六docker-部署与多架构镜像构建-ghcr)
 
 ---
 
@@ -690,3 +691,60 @@ cp config.example.json config.json
 ## 十五、自动化测试套件说明
 
 运行 `npm test` 或 `npm run test:all` 执行隔离的离线回归测试。`tests/test_guest_rooms.js` 使用独立服务进程和临时 SQLite 库，验证会话、跨房改名、角色和恢复码轮换。`tests/test_playlist_import.js` 在音乐服务边界打桩，覆盖链接解析、导入预览、单曲确认、批量入队、非成员拒绝、歌单上限截断与直链失效上报/全房刷新（含 5 秒合并）；`tests/test_song_cache.js` 验证跨房间共享同一首歌、歌单只落库 ID、重启后按 ID 水合、刷新覆盖全局缓存、预取与切歌复用预取结果；`tests/test_music_providers.js` 用固定上游响应验证 EnhancedAPI / ChKSz 两种来源的搜索、直链、歌词、歌单与专辑映射，包括 `track/all` 补全。`npm run test:live` 是独立的外部音乐 API 冒烟测试，需要网络。
+
+---
+
+## 十六、Docker 部署与多架构镜像构建 (GHCR)
+
+项目已提供轻量化且自带完整 `node:sqlite` 原生支持的 Dockerfile，并通过 GitHub Actions 实现了全架构（`linux/amd64`, `linux/arm64`, `linux/arm/v7`）多架构镜像自动构建与发布至 GitHub Packages (GHCR)。
+
+### 1. 快速启动容器
+
+运行以下命令即可启动服务，数据（SQLite 数据库与动态配置文件）统一持久化于宿主机的 `./data` 目录下：
+
+```bash
+docker run -d \
+  --name listen-together \
+  -p 3000:3000 \
+  -v $(pwd)/data:/app/data \
+  -e TZ=Asia/Shanghai \
+  --restart unless-stopped \
+  ghcr.io/kyuphoenix/listen-together:latest
+```
+
+### 2. 使用 Docker Compose
+
+在项目根目录下或服务器任意工作目录创建 `docker-compose.yml`：
+
+```yaml
+services:
+  listen-together:
+    image: ghcr.io/kyuphoenix/listen-together:latest
+    container_name: listen-together
+    restart: unless-stopped
+    ports:
+      - "3000:3000"
+    volumes:
+      - ./data:/app/data
+    environment:
+      - TZ=Asia/Shanghai
+      - PORT=3000
+      # 可选：首次启动时自动指定管理员密码与后台路径（也可进入管理后台直接配置）
+      # - ADMIN_PASSWORD=your_admin_password
+      # - ADMIN_PATH=admin
+```
+
+启动命令：
+```bash
+docker compose up -d
+```
+
+### 3. GitHub Actions 手动打包与发布全架构镜像
+
+仓库内置了手动调度的 CI/CD 工作流：`.github/workflows/docker-publish.yml`。
+
+- **触发方式**：在 GitHub 仓库主页，点击 **Actions** 选项卡 -> 选中 **Build and Push Multi-Arch Docker Image** -> 点击右侧 **Run workflow** 按钮。
+- **构建参数**：
+  - `tag`：镜像 Tag（默认 `latest`，也可输入具体版本号如 `v1.0.0`）。
+  - `platforms`：目标构建架构（默认 `linux/amd64,linux/arm64,linux/arm/v7`）。
+- **产物分发**：构建成功后镜像将自动推送到 `ghcr.io/kyuphoenix/listen-together`。
