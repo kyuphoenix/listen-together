@@ -1166,10 +1166,17 @@ input:read-only:focus {
   position: relative;
   cursor: pointer;
   transition: height 0.15s;
+  touch-action: none;
+  user-select: none;
 }
 
-.progress-bar-bg:hover {
+.progress-bar-bg:hover,
+.progress-bar-bg.seeking {
   height: 8px;
+}
+
+.progress-bar-bg.seeking {
+  cursor: grabbing;
 }
 
 .progress-bar-fill {
@@ -1178,6 +1185,7 @@ input:read-only:focus {
   background: linear-gradient(90deg, var(--primary), var(--secondary));
   border-radius: var(--radius-full);
   position: relative;
+  pointer-events: none;
 }
 
 .progress-bar-thumb {
@@ -1190,12 +1198,14 @@ input:read-only:focus {
   background: #fff;
   border-radius: 50%;
   opacity: 0;
-  transition: opacity 0.15s;
+  transition: opacity 0.15s, transform 0.15s;
   pointer-events: none;
 }
 
-.progress-bar-bg:hover .progress-bar-thumb {
+.progress-bar-bg:hover .progress-bar-thumb,
+.progress-bar-bg.seeking .progress-bar-thumb {
   opacity: 1;
+  transform: translate(-50%, -50%) scale(1.15);
 }
 
 /* 播放控制按钮组 */

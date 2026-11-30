@@ -11,6 +11,7 @@ export const state = {
   myRole: 'member', // 'owner' | 'admin' | 'member'
   audioUnlocked: false,
   isSeekingLocally: false,
+  isDraggingProgress: false,
   pendingSeekTime: 0,
   lastSeekTimestamp: 0,
   usingStreamProxy: false,

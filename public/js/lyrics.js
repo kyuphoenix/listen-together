@@ -405,7 +405,9 @@ export function startLyricsRaf() {
   if (rafId) return;
   function step() {
     if (elements.audioPlayer && !elements.audioPlayer.paused) {
-      updateLyricsProgress(elements.audioPlayer.currentTime);
+      if (!state.isSeekingLocally && !state.isDraggingProgress) {
+        updateLyricsProgress(elements.audioPlayer.currentTime);
+      }
       rafId = requestAnimationFrame(step);
     } else {
       rafId = null;

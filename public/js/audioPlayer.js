@@ -181,10 +181,8 @@ export function setupAudioPlayer() {
 
   // 1. 本地平滑推进进度（依赖原生 timeupdate，无需依赖每秒 WebSocket 全量推送）
   audio.addEventListener('timeupdate', () => {
-    if (!state.isSeekingLocally && state.roomState && state.roomState.currentSong) {
+    if (!state.isSeekingLocally && !state.isDraggingProgress && state.roomState && state.roomState.currentSong) {
       updateProgressBar(audio.currentTime, state.roomState.currentSong.duration);
-    } else {
-      syncLyricsTime(audio.currentTime);
     }
   });
 
@@ -302,32 +300,120 @@ export function setupAudioPlayer() {
     }
   });
 
-  // 4. 进度条拖动与点击（鉴权：仅房主与管理员可拖拽进度条）
-  elements.progressBarBg.addEventListener('click', (e) => {
+  // 4. 进度条前端平滑拖动与松开通知（鉴权：仅房主与管理员可调整播放进度）
+  let isDraggingProgress = false;
+  let dragTargetSeconds = 0;
+
+  function calculateProgressSeconds(e) {
+    if (!elements.progressBarBg || !state.roomState?.currentSong) return 0;
+    const rect = elements.progressBarBg.getBoundingClientRect();
+    if (rect.width <= 0) return 0;
+    const ratio = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
+    const duration = state.roomState.currentSong.duration || 0;
+    return Math.round(ratio * duration);
+  }
+
+  function handleProgressPointerDown(e) {
     if (!state.roomState || !state.roomState.currentSong) return;
 
     if (state.myRole !== 'owner' && state.myRole !== 'admin') {
       return showToast('权限不足：仅房主和管理员可以调整播放进度', 'info');
     }
 
-    const rect = elements.progressBarBg.getBoundingClientRect();
-    const ratio = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
-    const targetSeconds = Math.round(ratio * (state.roomState.currentSong.duration || 0));
+    if (e.button !== undefined && e.button !== 0) return;
 
+    isDraggingProgress = true;
+    state.isDraggingProgress = true;
     state.isSeekingLocally = true;
+    elements.progressBarBg.classList.add('seeking');
+
+    try {
+      elements.progressBarBg.setPointerCapture(e.pointerId);
+    } catch {}
+
+    dragTargetSeconds = calculateProgressSeconds(e);
+    const duration = state.roomState.currentSong.duration || 0;
+    updateProgressBar(dragTargetSeconds, duration);
+  }
+
+  function handleProgressPointerMove(e) {
+    if (!isDraggingProgress || !state.roomState?.currentSong) return;
+
+    dragTargetSeconds = calculateProgressSeconds(e);
+    const duration = state.roomState.currentSong.duration || 0;
+    // 拖动过程中仅在前端实时更新进度条与时间文本，绝不向后端发送通知，避免重复上报中间位置
+    updateProgressBar(dragTargetSeconds, duration);
+  }
+
+  function handleProgressPointerUp(e) {
+    if (!isDraggingProgress) return;
+    isDraggingProgress = false;
+    state.isDraggingProgress = false;
+    elements.progressBarBg.classList.remove('seeking');
+
+    try {
+      if (elements.progressBarBg.hasPointerCapture(e.pointerId)) {
+        elements.progressBarBg.releasePointerCapture(e.pointerId);
+      }
+    } catch {}
+
+    if (!state.roomState || !state.roomState.currentSong) {
+      state.isSeekingLocally = false;
+      return;
+    }
+
+    if (state.myRole !== 'owner' && state.myRole !== 'admin') {
+      state.isSeekingLocally = false;
+      return;
+    }
+
+    // 只有在鼠标松开之后，才计算最终目标位置并向后端发送 seek_playback 广播通知
+    const duration = state.roomState.currentSong.duration || 0;
+    const finalSeconds = Math.max(0, Math.min(dragTargetSeconds, duration));
+
     state.lastSeekTimestamp = Date.now();
-    state.anchorSeconds = targetSeconds;
+    state.anchorSeconds = finalSeconds;
     state.anchorTimestamp = Date.now();
-    elements.audioPlayer.currentTime = targetSeconds;
+
+    if (elements.audioPlayer) {
+      try {
+        elements.audioPlayer.currentTime = finalSeconds;
+      } catch {}
+    }
 
     state.socket.emit('seek_playback', {
       roomId: state.currentRoomId,
-      seconds: targetSeconds
+      seconds: finalSeconds
     });
 
     setTimeout(() => {
       state.isSeekingLocally = false;
-    }, 600);
+    }, 800);
+  }
+
+  function handleProgressPointerCancel(e) {
+    if (!isDraggingProgress) return;
+    isDraggingProgress = false;
+    state.isDraggingProgress = false;
+    elements.progressBarBg.classList.remove('seeking');
+
+    try {
+      if (elements.progressBarBg.hasPointerCapture(e.pointerId)) {
+        elements.progressBarBg.releasePointerCapture(e.pointerId);
+      }
+    } catch {}
+
+    state.isSeekingLocally = false;
+  }
+
+  elements.progressBarBg.addEventListener('pointerdown', handleProgressPointerDown);
+  elements.progressBarBg.addEventListener('pointermove', handleProgressPointerMove);
+  elements.progressBarBg.addEventListener('pointerup', handleProgressPointerUp);
+  elements.progressBarBg.addEventListener('pointercancel', handleProgressPointerCancel);
+
+  // 阻止 click 事件造成重复触发
+  elements.progressBarBg.addEventListener('click', (e) => {
+    e.preventDefault();
   });
 
   // 音量滑动调节与记忆保存
@@ -440,7 +526,7 @@ export function startContinuousClock() {
   if (continuousClockTimer) return;
   const tick = () => {
     if (state.roomState && state.roomState.isPlaying && state.roomState.currentSong) {
-      if (!state.isSeekingLocally) {
+      if (!state.isSeekingLocally && !state.isDraggingProgress) {
         const now = getEstimatedServerTime();
         const isLeadIn = now < (state.anchorTimestamp || now);
         if (!isLeadIn) {
@@ -579,7 +665,7 @@ export function handlePlaybackSync(syncData) {
     elements.playPauseBtn.textContent = isPlaying ? '⏸' : '▶';
     updateVinylAnimation(isPlaying);
 
-    if (!state.isSeekingLocally) {
+    if (!state.isSeekingLocally && !state.isDraggingProgress) {
       const displayTime = audio.currentTime > 0 ? audio.currentTime : nowServerSec;
       updateProgressBar(displayTime, duration || currentSong.duration);
     }
