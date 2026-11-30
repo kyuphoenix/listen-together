@@ -218,6 +218,9 @@
               <input type="range" id="volumeSlider" min="0" max="1" step="0.01" value="0.8">
             </div>
             <div class="stream-info" id="streamInfo">
+              <button type="button" id="openEqBtn" class="stream-link" title="打开音频均衡器（主均衡器与左右声道均衡器）">
+                🎛️ 均衡器
+              </button>
               <button type="button" id="downloadSongBtn" class="stream-link download-btn" title="直接下载当前播放的歌曲">
                 ⬇️ 下载歌曲
               </button>
@@ -570,6 +573,73 @@
       </div>
     </div>
 
+    <!-- 弹窗 5：音频均衡器模态框 (Master, Left, Right 3组均衡器) -->
+    <div id="eqModal" class="modal-overlay hidden">
+      <div class="modal-card glass-card eq-modal-card">
+        <div class="modal-header">
+          <div class="eq-header-title">
+            <h3>🎛️ 音频均衡器</h3>
+            <label class="eq-toggle-label" title="开启或旁路均衡器效果">
+              <input type="checkbox" id="eqEnableToggle" checked>
+              <span class="eq-toggle-slider"></span>
+              <span class="eq-toggle-text">启用</span>
+            </label>
+          </div>
+          <button class="modal-close-btn" id="closeEqModalBtn" title="关闭弹窗">✕</button>
+        </div>
+        <div class="modal-body eq-modal-body">
+          <!-- 声道切换标签页 -->
+          <div class="eq-tabs">
+            <button type="button" class="eq-tab-btn active" data-tab="master">🌐 主均衡器</button>
+            <button type="button" class="eq-tab-btn" data-tab="left">◀ 左声道 (L)</button>
+            <button type="button" class="eq-tab-btn" data-tab="right">▶ 右声道 (R)</button>
+          </div>
+
+          <!-- 预设与快捷控制 -->
+          <div class="eq-toolbar">
+            <div class="eq-preset-group">
+              <label for="eqPresetSelect">预设效果：</label>
+              <select id="eqPresetSelect" class="eq-select">
+                <option value="custom">自定义 (Custom)</option>
+                <option value="flat">原声 (Flat)</option>
+                <option value="bass">低音增强 (Bass Boost)</option>
+                <option value="vocal">清澈人声 (Vocal)</option>
+                <option value="pop">流行 (Pop)</option>
+                <option value="rock">摇滚 (Rock)</option>
+                <option value="classical">古典 (Classical)</option>
+                <option value="treble">高音增强 (Treble)</option>
+                <option value="electronic">电子 (Electronic)</option>
+              </select>
+            </div>
+            <div class="eq-action-buttons">
+              <button type="button" class="btn btn-secondary btn-sm" id="resetCurrentEqBtn">重置本声道</button>
+              <button type="button" class="btn btn-secondary btn-sm" id="resetAllEqBtn">重置全部</button>
+            </div>
+          </div>
+
+          <!-- 当前声道的总增益 -->
+          <div class="eq-preamp-card">
+            <div class="eq-preamp-header">
+              <span class="eq-preamp-title">🔊 <span id="eqPreampChannelLabel">主声道</span> 总增益 (Preamp)</span>
+              <span class="eq-val-badge" id="eqPreampVal">0.0 dB</span>
+            </div>
+            <div class="eq-preamp-slider-wrap">
+              <span class="eq-range-min">-12 dB</span>
+              <input type="range" id="eqPreampSlider" min="-12" max="12" step="0.5" value="0">
+              <span class="eq-range-max">+12 dB</span>
+            </div>
+          </div>
+
+          <!-- 5频段纵向滑块区 -->
+          <div class="eq-bands-container">
+            <div class="eq-bands-grid" id="eqBandsGrid">
+              <!-- 由 JS 渲染 5 个频段控制柱 -->
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+
     <!-- 视图 3：/#/admin 管理控制台视图 -->
     <main id="adminView" class="view-panel hidden">
       <div id="adminLoginBox" class="admin-login-wrapper">
@@ -759,7 +829,7 @@
     </main>
 
     <!-- 隐藏的原生音频播放控件 -->
-    <audio id="audioPlayer" preload="auto"></audio>
+    <audio id="audioPlayer" preload="auto" crossorigin="anonymous"></audio>
   </div>
 
   <script type="module" src="/js/main.js"></script>

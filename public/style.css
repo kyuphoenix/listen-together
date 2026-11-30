@@ -2327,3 +2327,286 @@ input[type="number"]:focus,
   display: flex;
   gap: 8px;
 }
+
+/* ==========================================================================
+   音频均衡器 (Audio Equalizer)
+   ========================================================================== */
+.eq-modal-card {
+  max-width: 580px;
+  width: 100%;
+}
+
+.eq-header-title {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+}
+
+.eq-toggle-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  cursor: pointer;
+  font-size: 13px;
+  user-select: none;
+}
+
+.eq-toggle-label input {
+  display: none;
+}
+
+.eq-toggle-slider {
+  position: relative;
+  width: 36px;
+  height: 20px;
+  background: rgba(255, 255, 255, 0.2);
+  border-radius: 20px;
+  transition: background 0.2s;
+}
+
+.eq-toggle-slider::before {
+  content: '';
+  position: absolute;
+  left: 2px;
+  top: 2px;
+  width: 16px;
+  height: 16px;
+  background: #fff;
+  border-radius: 50%;
+  transition: transform 0.2s cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.eq-toggle-label input:checked + .eq-toggle-slider {
+  background: var(--primary);
+}
+
+.eq-toggle-label input:checked + .eq-toggle-slider::before {
+  transform: translateX(16px);
+}
+
+.eq-toggle-text {
+  color: var(--text-main);
+  font-size: 13px;
+  font-weight: 500;
+}
+
+.eq-modal-body.eq-disabled .eq-tabs,
+.eq-modal-body.eq-disabled .eq-toolbar,
+.eq-modal-body.eq-disabled .eq-preamp-card,
+.eq-modal-body.eq-disabled .eq-bands-container {
+  opacity: 0.38;
+  pointer-events: none;
+  filter: grayscale(0.5);
+  transition: opacity 0.2s;
+}
+
+.eq-tabs {
+  display: flex;
+  gap: 10px;
+  margin-bottom: 16px;
+}
+
+.eq-tab-btn {
+  flex: 1;
+  padding: 9px 12px;
+  background: rgba(255, 255, 255, 0.05);
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius-md);
+  color: var(--text-muted);
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: all 0.2s ease;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+}
+
+.eq-tab-btn:hover {
+  background: rgba(255, 255, 255, 0.09);
+  color: #fff;
+}
+
+.eq-tab-btn.active {
+  background: linear-gradient(135deg, rgba(238, 77, 45, 0.22), rgba(255, 107, 107, 0.18));
+  border-color: var(--primary);
+  color: #fff;
+  box-shadow: 0 0 14px rgba(238, 77, 45, 0.25);
+}
+
+.eq-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 16px;
+  flex-wrap: wrap;
+}
+
+.eq-preset-group {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  color: var(--text-muted);
+}
+
+.eq-select {
+  background: rgba(255, 255, 255, 0.07);
+  border: 1px solid var(--border-color);
+  color: #fff;
+  border-radius: 6px;
+  padding: 6px 10px;
+  font-size: 13px;
+  cursor: pointer;
+  outline: none;
+  transition: border-color 0.15s;
+}
+
+.eq-select:focus {
+  border-color: var(--primary);
+}
+
+.eq-action-buttons {
+  display: flex;
+  gap: 8px;
+}
+
+.btn-sm {
+  padding: 6px 12px;
+  font-size: 12px;
+  border-radius: 6px;
+}
+
+.eq-preamp-card {
+  background: rgba(255, 255, 255, 0.03);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-radius: var(--radius-md);
+  padding: 12px 16px;
+  margin-bottom: 16px;
+}
+
+.eq-preamp-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-bottom: 10px;
+}
+
+.eq-preamp-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-main);
+}
+
+.eq-preamp-slider-wrap {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.eq-preamp-slider-wrap input[type="range"] {
+  flex: 1;
+  accent-color: var(--primary);
+  cursor: pointer;
+}
+
+.eq-range-min, .eq-range-max {
+  font-size: 11px;
+  color: var(--text-muted);
+  min-width: 44px;
+}
+
+.eq-range-max {
+  text-align: right;
+}
+
+.eq-bands-container {
+  background: rgba(0, 0, 0, 0.25);
+  border: 1px solid rgba(255, 255, 255, 0.06);
+  border-radius: var(--radius-md);
+  padding: 18px 12px 14px;
+}
+
+.eq-bands-grid {
+  display: grid;
+  grid-template-columns: repeat(5, 1fr);
+  gap: 8px;
+}
+
+.eq-band-col {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+}
+
+.eq-val-badge {
+  font-size: 11px;
+  font-family: var(--font-mono, monospace);
+  font-variant-numeric: tabular-nums;
+  background: rgba(238, 77, 45, 0.12);
+  color: var(--primary);
+  padding: 2px 6px;
+  border-radius: 4px;
+  border: 1px solid rgba(238, 77, 45, 0.25);
+  min-width: 48px;
+  text-align: center;
+  cursor: pointer;
+  user-select: none;
+  transition: background 0.15s;
+}
+
+.eq-val-badge:hover {
+  background: rgba(238, 77, 45, 0.25);
+}
+
+.eq-slider-vertical-wrap {
+  height: 130px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  position: relative;
+}
+
+.eq-slider-vertical-wrap::before {
+  content: '';
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 14px;
+  height: 1px;
+  background: rgba(255, 255, 255, 0.25);
+  transform: translate(-50%, -50%);
+  pointer-events: none;
+}
+
+.eq-slider-vertical {
+  -webkit-appearance: slider-vertical;
+  writing-mode: vertical-lr;
+  direction: rtl;
+  width: 24px;
+  height: 120px;
+  cursor: pointer;
+  accent-color: var(--primary);
+  outline: none;
+}
+
+.eq-band-footer {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+}
+
+.eq-band-label {
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--text-main);
+}
+
+.eq-band-desc {
+  font-size: 11px;
+  color: var(--text-muted);
+}

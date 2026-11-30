@@ -10,6 +10,7 @@
 import { state, elements } from './state.js';
 import { formatTime, showToast } from './utils.js';
 import { syncLyricsTime, startLyricsRaf, stopLyricsRaf } from './lyrics.js';
+import { initEqualizerAudioChain, resumeEqualizerContext, setupEqualizerUI } from './equalizer.js';
 
 export function reportMissingDuration() {
   const room = state.roomState, song = room?.currentSong, audio = elements.audioPlayer;
@@ -170,6 +171,7 @@ export function restoreSavedVolume() {
 export function setupAudioPlayer() {
   const audio = elements.audioPlayer;
   restoreSavedVolume();
+  setupEqualizerUI(audio);
 
   // 默认进入房间尝试自动播放，并全局监听任意首次用户操作无感解锁音频
   state.audioUnlocked = true;
@@ -187,6 +189,7 @@ export function setupAudioPlayer() {
   });
 
   audio.addEventListener('play', () => {
+    resumeEqualizerContext();
     startContinuousClock();
     startLyricsRaf();
   });
@@ -504,6 +507,7 @@ export function schedulePlaybackStart(targetTimestamp, expectedSongUid) {
 
 export function unlockAudio() {
   state.audioUnlocked = true;
+  resumeEqualizerContext();
   const audio = elements.audioPlayer;
   if (audio && audio.src && state.roomState && state.roomState.isPlaying && audio.paused) {
     const now = getEstimatedServerTime();

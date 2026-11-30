@@ -48,7 +48,8 @@ async function browserAudioPlayer() {
     './room.js': { joinRoom: noop },
     './playlist.js': { renderPlaylist: noop },
     './localRooms.js': { saveJoinedRoom: noop },
-    './lyrics.js': { syncLyricsTime: noop, startLyricsRaf: noop, stopLyricsRaf: noop }
+    './lyrics.js': { syncLyricsTime: noop, startLyricsRaf: noop, stopLyricsRaf: noop },
+    './equalizer.js': { initEqualizerAudioChain: noop, resumeEqualizerContext: noop, setupEqualizerUI: noop }
   };
   await module.link(name => {
     const exports = dependencies[name] || {};
