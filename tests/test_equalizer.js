@@ -55,7 +55,7 @@ async function testEqualizer() {
     resetCurrentEqBtn: { addEventListener() {} },
     resetAllEqBtn: { addEventListener() {} },
     eqPreampSlider: { value: '0', addEventListener() {} },
-    eqPreampVal: { textContent: '' },
+    eqPreampInput: { value: '0.0', addEventListener() {} },
     eqPreampChannelLabel: { textContent: '' },
     eqBandsGrid: { innerHTML: '' }
   };
@@ -91,39 +91,46 @@ async function testEqualizer() {
   await module.evaluate();
   const eqMod = module.namespace;
 
-  // 1. 验证 5 频段频点配置
-  assert.deepEqual(Array.from(eqMod.EQ_FREQUENCIES), [60, 250, 1000, 4000, 12000]);
-  assert.equal(eqMod.EQ_FREQ_LABELS.length, 5);
+  // 1. 验证 10 频段频点配置
+  assert.deepEqual(Array.from(eqMod.EQ_FREQUENCIES), [31, 62, 125, 250, 500, 1000, 2000, 4000, 8000, 16000]);
+  assert.equal(eqMod.EQ_FREQ_LABELS.length, 10);
 
-  // 2. 验证预设完整性
+  // 2. 验证 0.1 dB 精度与边界夹紧
+  assert.equal(eqMod.clampGain(3.46), 3.5);
+  assert.equal(eqMod.clampGain(-0.1), -0.1);
+  assert.equal(eqMod.clampGain(15), 12);
+  assert.equal(eqMod.clampGain(-20), -12);
+
+  // 3. 验证预设完整性 (10 频段)
   assert.ok(eqMod.EQ_PRESETS.flat);
   assert.ok(eqMod.EQ_PRESETS.bass);
   assert.ok(eqMod.EQ_PRESETS.vocal);
   assert.ok(eqMod.EQ_PRESETS.rock);
-  assert.equal(eqMod.EQ_PRESETS.flat.bands.length, 5);
+  assert.equal(eqMod.EQ_PRESETS.flat.bands.length, 10);
+  assert.equal(eqMod.EQ_PRESETS.bass.bands.length, 10);
 
-  // 3. 验证默认状态结构包含 master, left, right 独立声道
+  // 4. 验证默认状态结构包含 master, left, right 独立声道，且每声道均为 10 频段
   assert.ok(eqMod.eqState.master);
   assert.ok(eqMod.eqState.left);
   assert.ok(eqMod.eqState.right);
   assert.equal(typeof eqMod.eqState.master.preamp, 'number');
   assert.equal(typeof eqMod.eqState.left.preamp, 'number');
   assert.equal(typeof eqMod.eqState.right.preamp, 'number');
-  assert.equal(eqMod.eqState.master.bands.length, 5);
-  assert.equal(eqMod.eqState.left.bands.length, 5);
-  assert.equal(eqMod.eqState.right.bands.length, 5);
+  assert.equal(eqMod.eqState.master.bands.length, 10);
+  assert.equal(eqMod.eqState.left.bands.length, 10);
+  assert.equal(eqMod.eqState.right.bands.length, 10);
 
-  // 4. 验证 Web Audio 音频图链路构建 (Source -> Master -> Splitter -> Left/Right -> Merger -> Destination)
+  // 5. 验证 Web Audio 音频图链路构建 (Source -> Master -> Splitter -> Left/Right -> Merger -> Destination)
   const mockAudio = { setAttribute() {}, getAttribute: () => 'anonymous' };
   eqMod.initEqualizerAudioChain(mockAudio);
 
-  // 5. 验证增益与频段应用
-  eqMod.eqState.master.preamp = 3.5;
-  eqMod.eqState.left.bands[0] = 6.0;
-  eqMod.eqState.right.bands[4] = -4.0;
+  // 6. 验证增益与频段应用
+  eqMod.eqState.master.preamp = 3.1;
+  eqMod.eqState.left.bands[0] = 6.2;
+  eqMod.eqState.right.bands[9] = -4.3;
   eqMod.applyEqStateToNodes();
 
-  console.log('✔ Equalizer state, 3-channel topology, 5-band filters and Web Audio routing verified successfully!');
+  console.log('✔ Equalizer state, 3-channel topology, 10-band 0.1dB filters and Web Audio routing verified successfully!');
 }
 
 if (require.main === module) {

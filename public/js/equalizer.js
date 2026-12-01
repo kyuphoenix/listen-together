@@ -4,38 +4,49 @@
  * 1. 主均衡器 (Master EQ)
  * 2. 左声道均衡器 (Left Channel EQ)
  * 3. 右声道均衡器 (Right Channel EQ)
- * 三组均可独立调整总增益 (Preamp) 与 5 频段增益 (60Hz, 250Hz, 1kHz, 4kHz, 12kHz)
+ * 三组均可独立调整总增益 (Preamp) 与 10 频段增益 (31Hz ~ 16kHz)，调节精度 0.1 dB
  */
 
 import { elements } from './state.js';
 
-export const EQ_FREQUENCIES = [60, 250, 1000, 4000, 12000];
-export const EQ_FREQ_LABELS = ['60Hz', '250Hz', '1kHz', '4kHz', '12kHz'];
-export const EQ_FREQ_DESCS = ['低音', '中低', '中频', '中高', '高音'];
+export const EQ_FREQUENCIES = [31, 62, 125, 250, 500, 1000, 2000, 4000, 8000, 16000];
+export const EQ_FREQ_LABELS = ['31Hz', '62Hz', '125Hz', '250Hz', '500Hz', '1kHz', '2kHz', '4kHz', '8kHz', '16kHz'];
+export const EQ_FREQ_DESCS = ['极低', '超低', '低音', '中低', '中低+', '中频', '中高', '高音', '极高', '空气'];
 
-const EQ_STORAGE_KEY = 'listen_together_equalizer_v1';
+const EQ_STORAGE_KEY = 'listen_together_equalizer_v2';
 
 export const EQ_PRESETS = {
-  flat: { name: '原声 (Flat)', bands: [0, 0, 0, 0, 0], preamp: 0 },
-  bass: { name: '低音增强 (Bass Boost)', bands: [4.5, 3.0, 0, -1.0, -1.5], preamp: -1.0 },
-  vocal: { name: '清澈人声 (Vocal)', bands: [-2.0, 0.5, 3.5, 2.5, 1.0], preamp: 0 },
-  pop: { name: '流行 (Pop)', bands: [2.0, 1.0, 2.0, 1.5, 2.0], preamp: 0 },
-  rock: { name: '摇滚 (Rock)', bands: [4.0, 2.0, -1.0, 2.5, 3.5], preamp: -0.5 },
-  classical: { name: '古典 (Classical)', bands: [3.0, 2.0, 0, 2.0, 3.0], preamp: 0 },
-  treble: { name: '高音增强 (Treble)', bands: [-1.5, -0.5, 1.0, 3.5, 5.0], preamp: -1.0 },
-  electronic: { name: '电子 (Electronic)', bands: [4.5, 2.5, 0, 2.0, 4.0], preamp: -1.0 }
+  flat:       { name: '原声 (Flat)',       bands: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0],                   preamp: 0 },
+  bass:       { name: '低音增强 (Bass Boost)', bands: [5.0, 4.5, 3.5, 2.0, 0.5, 0, -0.5, -1.0, -1.0, -1.5], preamp: -1.0 },
+  vocal:      { name: '清澈人声 (Vocal)',   bands: [-2.5, -2.0, -1.0, 0.5, 2.0, 3.5, 3.0, 2.0, 1.0, 0.5], preamp: 0 },
+  pop:        { name: '流行 (Pop)',        bands: [2.0, 2.5, 1.5, 0.5, 1.0, 2.0, 1.5, 1.0, 1.5, 2.0], preamp: 0 },
+  rock:       { name: '摇滚 (Rock)',       bands: [4.5, 3.5, 2.5, 1.0, -0.5, -1.0, 0.5, 2.5, 3.5, 4.0], preamp: -0.5 },
+  classical:  { name: '古典 (Classical)',  bands: [3.5, 3.0, 2.0, 1.0, 0, 0, 1.0, 2.0, 3.0, 3.5],    preamp: 0 },
+  treble:     { name: '高音增强 (Treble)',  bands: [-1.5, -1.5, -1.0, -0.5, 0.5, 1.0, 2.5, 3.5, 4.5, 5.0], preamp: -1.0 },
+  electronic: { name: '电子 (Electronic)', bands: [5.0, 4.0, 2.5, 0.5, -0.5, 0.5, 1.5, 2.5, 3.5, 4.5], preamp: -1.0 }
 };
 
 let currentTab = 'master'; // 'master' | 'left' | 'right'
+
+function createEmptyBands() {
+  return new Array(EQ_FREQUENCIES.length).fill(0);
+}
+
+export function clampGain(val) {
+  const n = parseFloat(val);
+  if (!Number.isFinite(n)) return 0;
+  const clamped = Math.max(-12, Math.min(12, n));
+  return Math.round(clamped * 10) / 10;
+}
 
 export const eqState = loadEqState();
 
 function loadEqState() {
   const defaultState = {
     enabled: true,
-    master: { preamp: 0, bands: [0, 0, 0, 0, 0] },
-    left:   { preamp: 0, bands: [0, 0, 0, 0, 0] },
-    right:  { preamp: 0, bands: [0, 0, 0, 0, 0] }
+    master: { preamp: 0, bands: createEmptyBands() },
+    left:   { preamp: 0, bands: createEmptyBands() },
+    right:  { preamp: 0, bands: createEmptyBands() }
   };
   try {
     const raw = localStorage.getItem(EQ_STORAGE_KEY);
@@ -53,11 +64,11 @@ function loadEqState() {
 }
 
 function normalizeChannel(ch) {
-  if (!ch) return { preamp: 0, bands: [0, 0, 0, 0, 0] };
-  const preamp = Number.isFinite(ch.preamp) ? Math.max(-12, Math.min(12, ch.preamp)) : 0;
-  const bands = Array.isArray(ch.bands) && ch.bands.length === 5
-    ? ch.bands.map(b => Number.isFinite(b) ? Math.max(-12, Math.min(12, b)) : 0)
-    : [0, 0, 0, 0, 0];
+  if (!ch) return { preamp: 0, bands: createEmptyBands() };
+  const preamp = Number.isFinite(ch.preamp) ? clampGain(ch.preamp) : 0;
+  const bands = Array.isArray(ch.bands) && ch.bands.length === EQ_FREQUENCIES.length
+    ? ch.bands.map(b => Number.isFinite(b) ? clampGain(b) : 0)
+    : createEmptyBands();
   return { preamp, bands };
 }
 
@@ -249,22 +260,22 @@ function refreshEqUI() {
     elements.eqPreampChannelLabel.textContent = channelNames[currentTab] || '主声道';
   }
 
-  // 4. 总增益滑块
+  // 4. 总增益滑块与数值输入框
   const currentPreamp = eqState[currentTab]?.preamp ?? 0;
   if (elements.eqPreampSlider) {
     elements.eqPreampSlider.value = String(currentPreamp);
   }
-  if (elements.eqPreampVal) {
-    elements.eqPreampVal.textContent = formatDb(currentPreamp);
+  if (elements.eqPreampInput) {
+    elements.eqPreampInput.value = currentPreamp.toFixed(1);
   }
 
-  // 5. 5 频段纵向滑块渲染与更新
+  // 5. 10 频段纵向滑块渲染与更新
   renderBandSliders();
 }
 
 function renderBandSliders() {
   if (!elements.eqBandsGrid) return;
-  const currentBands = eqState[currentTab]?.bands || [0, 0, 0, 0, 0];
+  const currentBands = eqState[currentTab]?.bands || createEmptyBands();
 
   elements.eqBandsGrid.innerHTML = EQ_FREQUENCIES.map((freq, i) => {
     const val = currentBands[i] || 0;
@@ -272,11 +283,16 @@ function renderBandSliders() {
     const desc = EQ_FREQ_DESCS[i];
     return `
       <div class="eq-band-col" data-band-index="${i}">
-        <span class="eq-val-badge" id="eqBandVal_${i}">${formatDb(val)}</span>
         <div class="eq-slider-vertical-wrap">
           <input type="range" orient="vertical" class="eq-slider-vertical" 
-            id="eqBandSlider_${i}" min="-12" max="12" step="0.5" value="${val}"
-            title="${label} (${desc}) 频段增益调整">
+            id="eqBandSlider_${i}" min="-12" max="12" step="0.1" value="${val}"
+            title="${label} (${desc}) 频段增益调整（双击重置 0 dB）">
+        </div>
+        <div class="eq-band-input-wrap">
+          <input type="number" class="eq-val-input" id="eqBandInput_${i}"
+            min="-12" max="12" step="0.1" value="${val.toFixed(1)}"
+            title="手动输入 ${label} 增益值 (-12.0 ~ +12.0 dB)"
+            aria-label="${label} 增益 (dB)">
         </div>
         <div class="eq-band-footer">
           <span class="eq-band-label">${label}</span>
@@ -286,36 +302,60 @@ function renderBandSliders() {
     `;
   }).join('');
 
-  // 绑定各频段事件
+  // 绑定各频段滑块与输入框双向同步事件
   EQ_FREQUENCIES.forEach((_, i) => {
     const slider = document.getElementById(`eqBandSlider_${i}`);
-    const badge = document.getElementById(`eqBandVal_${i}`);
+    const input = document.getElementById(`eqBandInput_${i}`);
     if (!slider) return;
 
     slider.addEventListener('input', (e) => {
-      const v = parseFloat(e.target.value);
+      const v = clampGain(e.target.value);
       eqState[currentTab].bands[i] = v;
-      if (badge) badge.textContent = formatDb(v);
+      if (input) input.value = v.toFixed(1);
       if (elements.eqPresetSelect) elements.eqPresetSelect.value = 'custom';
       saveEqState();
       applyEqStateToNodes();
     });
 
-    // 双击滑块或数值重置为 0 dB
+    // 双击滑块重置为 0.0 dB
     slider.addEventListener('dblclick', () => {
       slider.value = '0';
       eqState[currentTab].bands[i] = 0;
-      if (badge) badge.textContent = formatDb(0);
+      if (input) input.value = '0.0';
       saveEqState();
       applyEqStateToNodes();
     });
-    if (badge) {
-      badge.addEventListener('dblclick', () => {
-        slider.value = '0';
-        eqState[currentTab].bands[i] = 0;
-        badge.textContent = formatDb(0);
+
+    if (input) {
+      input.addEventListener('input', (e) => {
+        const raw = e.target.value;
+        if (raw === '' || raw === '-' || raw === '.' || raw === '-.') return;
+        const parsed = parseFloat(raw);
+        if (!Number.isFinite(parsed)) return;
+        const v = clampGain(parsed);
+        eqState[currentTab].bands[i] = v;
+        slider.value = String(v);
+        if (elements.eqPresetSelect) elements.eqPresetSelect.value = 'custom';
         saveEqState();
         applyEqStateToNodes();
+      });
+
+      const commitInput = () => {
+        const v = clampGain(input.value);
+        eqState[currentTab].bands[i] = v;
+        slider.value = String(v);
+        input.value = v.toFixed(1);
+        saveEqState();
+        applyEqStateToNodes();
+      };
+
+      input.addEventListener('change', commitInput);
+      input.addEventListener('blur', commitInput);
+      input.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') {
+          commitInput();
+          input.blur();
+        }
       });
     }
   });
@@ -365,24 +405,57 @@ export function setupEqualizerUI(audioElement) {
     });
   });
 
-  // 4. 总增益滑块
+  // 4. 总增益滑块与手动输入同步
   elements.eqPreampSlider?.addEventListener('input', (e) => {
-    const val = parseFloat(e.target.value);
+    const val = clampGain(e.target.value);
     eqState[currentTab].preamp = val;
-    if (elements.eqPreampVal) elements.eqPreampVal.textContent = formatDb(val);
+    if (elements.eqPreampInput) elements.eqPreampInput.value = val.toFixed(1);
     if (elements.eqPresetSelect) elements.eqPresetSelect.value = 'custom';
     saveEqState();
     applyEqStateToNodes();
   });
 
-  // 双击总增益重置为 0 dB
+  // 双击总增益滑块重置为 0.0 dB
   elements.eqPreampSlider?.addEventListener('dblclick', () => {
     elements.eqPreampSlider.value = '0';
     eqState[currentTab].preamp = 0;
-    if (elements.eqPreampVal) elements.eqPreampVal.textContent = formatDb(0);
+    if (elements.eqPreampInput) elements.eqPreampInput.value = '0.0';
     saveEqState();
     applyEqStateToNodes();
   });
+
+  if (elements.eqPreampInput) {
+    elements.eqPreampInput.addEventListener('input', (e) => {
+      const raw = e.target.value;
+      if (raw === '' || raw === '-' || raw === '.' || raw === '-.') return;
+      const parsed = parseFloat(raw);
+      if (!Number.isFinite(parsed)) return;
+      const v = clampGain(parsed);
+      eqState[currentTab].preamp = v;
+      if (elements.eqPreampSlider) elements.eqPreampSlider.value = String(v);
+      if (elements.eqPresetSelect) elements.eqPresetSelect.value = 'custom';
+      saveEqState();
+      applyEqStateToNodes();
+    });
+
+    const commitPreamp = () => {
+      const v = clampGain(elements.eqPreampInput.value);
+      eqState[currentTab].preamp = v;
+      if (elements.eqPreampSlider) elements.eqPreampSlider.value = String(v);
+      elements.eqPreampInput.value = v.toFixed(1);
+      saveEqState();
+      applyEqStateToNodes();
+    };
+
+    elements.eqPreampInput.addEventListener('change', commitPreamp);
+    elements.eqPreampInput.addEventListener('blur', commitPreamp);
+    elements.eqPreampInput.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') {
+        commitPreamp();
+        elements.eqPreampInput.blur();
+      }
+    });
+  }
 
   // 5. 预设选择器
   elements.eqPresetSelect?.addEventListener('change', (e) => {
@@ -400,7 +473,7 @@ export function setupEqualizerUI(audioElement) {
   // 6. 重置当前声道
   elements.resetCurrentEqBtn?.addEventListener('click', () => {
     eqState[currentTab].preamp = 0;
-    eqState[currentTab].bands = [0, 0, 0, 0, 0];
+    eqState[currentTab].bands = createEmptyBands();
     if (elements.eqPresetSelect) elements.eqPresetSelect.value = 'flat';
     saveEqState();
     applyEqStateToNodes();
@@ -409,9 +482,9 @@ export function setupEqualizerUI(audioElement) {
 
   // 7. 重置全部三组均衡器
   elements.resetAllEqBtn?.addEventListener('click', () => {
-    eqState.master = { preamp: 0, bands: [0, 0, 0, 0, 0] };
-    eqState.left   = { preamp: 0, bands: [0, 0, 0, 0, 0] };
-    eqState.right  = { preamp: 0, bands: [0, 0, 0, 0, 0] };
+    eqState.master = { preamp: 0, bands: createEmptyBands() };
+    eqState.left   = { preamp: 0, bands: createEmptyBands() };
+    eqState.right  = { preamp: 0, bands: createEmptyBands() };
     if (elements.eqPresetSelect) elements.eqPresetSelect.value = 'flat';
     saveEqState();
     applyEqStateToNodes();

@@ -621,19 +621,22 @@
           <div class="eq-preamp-card">
             <div class="eq-preamp-header">
               <span class="eq-preamp-title">🔊 <span id="eqPreampChannelLabel">主声道</span> 总增益 (Preamp)</span>
-              <span class="eq-val-badge" id="eqPreampVal">0.0 dB</span>
+              <div class="eq-preamp-input-group">
+                <input type="number" class="eq-val-input eq-preamp-input" id="eqPreampInput" min="-12" max="12" step="0.1" value="0.0" aria-label="总增益 (dB)">
+                <span class="eq-val-unit">dB</span>
+              </div>
             </div>
             <div class="eq-preamp-slider-wrap">
               <span class="eq-range-min">-12 dB</span>
-              <input type="range" id="eqPreampSlider" min="-12" max="12" step="0.5" value="0">
+              <input type="range" id="eqPreampSlider" min="-12" max="12" step="0.1" value="0">
               <span class="eq-range-max">+12 dB</span>
             </div>
           </div>
 
-          <!-- 5频段纵向滑块区 -->
+          <!-- 10频段纵向滑块区 -->
           <div class="eq-bands-container">
             <div class="eq-bands-grid" id="eqBandsGrid">
-              <!-- 由 JS 渲染 5 个频段控制柱 -->
+              <!-- 由 JS 渲染 10 个频段控制柱 -->
             </div>
           </div>
         </div>

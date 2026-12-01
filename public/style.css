@@ -2332,7 +2332,7 @@ input[type="number"]:focus,
    音频均衡器 (Audio Equalizer)
    ========================================================================== */
 .eq-modal-card {
-  max-width: 580px;
+  max-width: 740px;
   width: 100%;
 }
 
@@ -2526,40 +2526,76 @@ input[type="number"]:focus,
   background: rgba(0, 0, 0, 0.25);
   border: 1px solid rgba(255, 255, 255, 0.06);
   border-radius: var(--radius-md);
-  padding: 18px 12px 14px;
+  padding: 18px 10px 14px;
+  overflow-x: auto;
 }
 
 .eq-bands-grid {
   display: grid;
-  grid-template-columns: repeat(5, 1fr);
-  gap: 8px;
+  grid-template-columns: repeat(10, minmax(54px, 1fr));
+  gap: 6px;
 }
 
 .eq-band-col {
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 10px;
+  gap: 8px;
 }
 
-.eq-val-badge {
+.eq-preamp-input-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.eq-val-unit {
+  font-size: 11px;
+  color: var(--text-muted);
+  user-select: none;
+}
+
+.eq-band-input-wrap {
+  display: flex;
+  justify-content: center;
+  width: 100%;
+}
+
+.eq-val-input {
+  width: 50px;
   font-size: 11px;
   font-family: var(--font-mono, monospace);
   font-variant-numeric: tabular-nums;
   background: rgba(238, 77, 45, 0.12);
   color: var(--primary);
-  padding: 2px 6px;
+  padding: 3px 4px;
   border-radius: 4px;
-  border: 1px solid rgba(238, 77, 45, 0.25);
-  min-width: 48px;
+  border: 1px solid rgba(238, 77, 45, 0.28);
   text-align: center;
-  cursor: pointer;
-  user-select: none;
-  transition: background 0.15s;
+  outline: none;
+  transition: background 0.15s, border-color 0.15s, box-shadow 0.15s;
+  -moz-appearance: textfield;
 }
 
-.eq-val-badge:hover {
-  background: rgba(238, 77, 45, 0.25);
+.eq-preamp-input {
+  width: 60px;
+}
+
+.eq-val-input::-webkit-outer-spin-button,
+.eq-val-input::-webkit-inner-spin-button {
+  -webkit-appearance: none;
+  margin: 0;
+}
+
+.eq-val-input:hover {
+  background: rgba(238, 77, 45, 0.2);
+}
+
+.eq-val-input:focus {
+  background: rgba(20, 25, 38, 0.95);
+  color: #fff;
+  border-color: var(--primary);
+  box-shadow: 0 0 0 2px rgba(238, 77, 45, 0.25);
 }
 
 .eq-slider-vertical-wrap {

@@ -146,7 +146,7 @@ export const elements = {
   resetCurrentEqBtn: document.getElementById('resetCurrentEqBtn'),
   resetAllEqBtn: document.getElementById('resetAllEqBtn'),
   eqPreampSlider: document.getElementById('eqPreampSlider'),
-  eqPreampVal: document.getElementById('eqPreampVal'),
+  eqPreampInput: document.getElementById('eqPreampInput'),
   eqPreampChannelLabel: document.getElementById('eqPreampChannelLabel'),
   eqBandsGrid: document.getElementById('eqBandsGrid'),
   downloadSongBtn: document.getElementById('downloadSongBtn'),
