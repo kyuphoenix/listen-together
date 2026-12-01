@@ -19,14 +19,96 @@ function atomicWrite(file, contents) {
   }
 }
 
+const NETEASE_COOKIE_KEYS = ['MUSIC_U', '__csrf', '__remember_me', 'MUSIC_A', 'os', 'appver'];
+const SET_COOKIE_ATTRS = new Set([
+  'path', 'domain', 'expires', 'max-age', 'samesite', 'httponly', 'secure', 'priority', 'partitioned'
+]);
+const COOKIE_NAME_RE = /^[!#$%&'*+.^_`|~A-Za-z0-9-]+$/;
+const COOKIE_VAL_RE = /^[\x21\x23-\x2b\x2d-\x3a\x3c-\x5b\x5d-\x7e]*$/;
+
+function parseRawCookiePairs(raw) {
+  const trimmed = raw.trim();
+  if (!trimmed) return [];
+
+  // 支持 Cookie-Editor 等插件导出的 JSON 格式 (数组或键值对对象)
+  if ((trimmed.startsWith('[') && trimmed.endsWith(']')) || (trimmed.startsWith('{') && trimmed.endsWith('}'))) {
+    try {
+      const parsed = JSON.parse(trimmed);
+      if (Array.isArray(parsed)) {
+        return parsed
+          .filter(item => item && typeof item.name === 'string' && item.value !== undefined && item.value !== null)
+          .map(item => [item.name.trim(), String(item.value).trim()]);
+      }
+      if (parsed && typeof parsed === 'object') {
+        return Object.entries(parsed)
+          .filter(([k, v]) => typeof k === 'string' && v !== undefined && v !== null)
+          .map(([k, v]) => [k.trim(), String(v).trim()]);
+      }
+    } catch {
+      // 不是合法 JSON，继续按标准 Cookie 字符串解析
+    }
+  }
+
+  // 支持从浏览器 DevTools 复制的 "Cookie: ..." 前缀以及多行空白
+  const normalizedStr = trimmed
+    .replace(/^(?:cookie|set-cookie)\s*:\s*/i, '')
+    .replace(/[\r\n\t]+/g, ' ');
+
+  const pairs = [];
+  for (const part of normalizedStr.split(';')) {
+    const seg = part.trim();
+    if (!seg) continue;
+    const eqIdx = seg.indexOf('=');
+    if (eqIdx <= 0) continue; // 忽略如 HttpOnly / Secure 等无等号属性
+    const name = seg.slice(0, eqIdx).trim();
+    if (SET_COOKIE_ATTRS.has(name.toLowerCase())) continue;
+    let val = seg.slice(eqIdx + 1).trim();
+    if (val.length >= 2 && val.startsWith('"') && val.endsWith('"')) {
+      val = val.slice(1, -1);
+    }
+    pairs.push([name, val]);
+  }
+  return pairs;
+}
+
 function normalizeCookie(value) {
-  const invalid = () => new ConfigValidationError('Cookie 格式不正确，请输入 name=value 格式的键值对，多个键值对用分号分隔。');
-  if (typeof value !== 'string' || /[\x00-\x1f\x7f]/.test(value)) throw invalid();
+  const invalid = (msg) => new ConfigValidationError(msg || 'Cookie 格式不正确，请输入 name=value 格式的键值对，或直接粘贴浏览器完整 Cookie。');
+  if (typeof value !== 'string') throw invalid();
+  // 仅拒绝换行/制表符以外的控制字符
+  if (/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/.test(value)) throw invalid();
   if (!value.trim()) return '';
-  const pairs = value.trim().replace(/;$/, '').split(';').map(part => part.trim());
-  // RFC 6265 cookie-octets. Values can include '=' (e.g. padded tokens).
-  if (!pairs.every(pair => /^[!#$%&'*+.^_`|~A-Za-z0-9-]+=[\x21\x23-\x2b\x2d-\x3a\x3c-\x5b\x5d-\x7e]*$/.test(pair))) throw invalid();
-  return pairs.join('; ');
+
+  const rawPairs = parseRawCookiePairs(value);
+  if (rawPairs.length === 0) throw invalid();
+
+  const pairMap = new Map();
+  for (const [name, val] of rawPairs) {
+    if (!COOKIE_NAME_RE.test(name)) continue;
+    pairMap.set(name, val);
+  }
+
+  // 若包含网易云核心认证字段，仅提取并保留所需字段，自动过滤无关追踪 Cookie（如含逗号的 _ntes_nnid 等）
+  const matchedNeteaseKeys = NETEASE_COOKIE_KEYS.filter(k => pairMap.has(k) && pairMap.get(k) !== '');
+  if (matchedNeteaseKeys.length > 0) {
+    const filtered = [];
+    for (const key of matchedNeteaseKeys) {
+      const val = pairMap.get(key);
+      if (!COOKIE_VAL_RE.test(val)) {
+        throw invalid(`Cookie 字段 ${key} 包含非法字符，请重新复制。`);
+      }
+      filtered.push(`${key}=${val}`);
+    }
+    return filtered.join('; ');
+  }
+
+  // 兼容非网易云标准键值对：校验所有解析出的键值对均符合 RFC 6265
+  const fallback = [];
+  for (const [name, val] of pairMap.entries()) {
+    if (!COOKIE_VAL_RE.test(val)) throw invalid();
+    fallback.push(`${name}=${val}`);
+  }
+  if (fallback.length === 0) throw invalid();
+  return fallback.join('; ');
 }
 
 function upstreamOrigin(value) {
@@ -314,3 +396,4 @@ class ConfigService {
 
 module.exports = new ConfigService();
 module.exports.validateUpstreamUrl = normalizeUpstreamUrl;
+module.exports.normalizeCookie = normalizeCookie;

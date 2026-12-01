@@ -730,8 +730,8 @@
               <div class="form-group">
                 <label for="cfgCookie">共享网易云账号 Cookie（可选）</label>
                 <small id="cfgCookieStatus" role="status">配置状态未知</small>
-                <input type="password" id="cfgCookie" autocomplete="off" spellcheck="false" aria-describedby="cfgCookieHelp" placeholder="留空保留，输入新 Cookie 替换">
-                <small id="cfgCookieHelp" class="form-hint">使用你有权共享的网易云账号的登录 Cookie，格式如 <code>MUSIC_U=...</code>。所有房间共用该账号已有的权限；登录态过期或失效后，请重新登录网易云并替换 Cookie。</small>
+                <input type="password" id="cfgCookie" autocomplete="off" spellcheck="false" aria-describedby="cfgCookieHelp" placeholder="留空保留，可直接粘贴浏览器完整 Cookie">
+                <small id="cfgCookieHelp" class="form-hint">支持直接粘贴从浏览器开发者工具复制的完整 Cookie（或 JSON 格式），系统会自动过滤无关字段，仅保留 <code>MUSIC_U</code>、<code>__csrf</code> 等登录态必需字段。</small>
                 <div><label><input type="checkbox" id="cfgClearCookie" autocomplete="off"> 保存时清除已配置的 Cookie</label></div>
               </div>
               <div class="form-group">

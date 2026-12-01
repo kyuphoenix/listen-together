@@ -203,6 +203,24 @@ async function main() {
       checkCall(a, `${prefix}/cloudsearch`, null);
       assert.equal(sdkCalls, 0);
       assert.deepEqual([a.calls.length, b.calls.length], [0, 0]);
+
+      // 验证完整浏览器 Cookie 过滤（含 Cookie: 前缀、多行、无关追踪 Cookie、含逗号的 _ntes_nnid、Set-Cookie 属性与 JSON 格式）
+      const { normalizeCookie } = require('../services/configService');
+      const fullBrowserCookie = `Cookie: _ntes_nnid=abcd1234,1700000000000; WM_TID=xyz;\n  NMTID=111; MUSIC_U=token_val_123; __csrf=csrf_456; __remember_me=true; Path=/; HttpOnly;`;
+      assert.equal(normalizeCookie(fullBrowserCookie), 'MUSIC_U=token_val_123; __csrf=csrf_456; __remember_me=true');
+
+      const jsonExportCookie = JSON.stringify([
+        { name: '_ntes_nuid', value: 'junk,with,comma' },
+        { name: 'MUSIC_U', value: 'json_token_789' },
+        { name: '__csrf', value: 'json_csrf_000' }
+      ]);
+      assert.equal(normalizeCookie(jsonExportCookie), 'MUSIC_U=json_token_789; __csrf=json_csrf_000');
+
+      // 通过管理后台接口直接提交完整浏览器 Cookie 也应过滤后成功保存并用于上游请求
+      await update({ customApiUrl: baseA, cookie: fullBrowserCookie }, true);
+      prevTimestamp = 0;
+      assert.equal((await search()).success, true);
+      checkCall(a, `${prefix}/cloudsearch`, 'MUSIC_U=token_val_123; __csrf=csrf_456; __remember_me=true');
     });
   } finally {
     await Promise.all([a.close(), b.close()]);

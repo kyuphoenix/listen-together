@@ -8,6 +8,73 @@ import { formatTime, escapeHtml, showToast } from './utils.js';
 // Keep only the redacted server snapshot; null means it is not safe to save yet.
 let savedApi = null;
 
+const NETEASE_COOKIE_KEYS = ['MUSIC_U', '__csrf', '__remember_me', 'MUSIC_A', 'os', 'appver'];
+const SET_COOKIE_ATTRS = new Set([
+  'path', 'domain', 'expires', 'max-age', 'samesite', 'httponly', 'secure', 'priority', 'partitioned'
+]);
+
+/**
+ * 解析并过滤浏览器粘贴的完整 Cookie（支持标准键值对、Cookie: 前缀、JSON 导出格式）
+ * 仅提取网易云登录必需字段，自动剔除无关追踪 Cookie
+ */
+function filterNeteaseCookie(raw) {
+  const trimmed = (raw || '').trim();
+  if (!trimmed) return { cookie: '', matchedKeys: [], totalCount: 0 };
+
+  let rawPairs = [];
+  if ((trimmed.startsWith('[') && trimmed.endsWith(']')) || (trimmed.startsWith('{') && trimmed.endsWith('}'))) {
+    try {
+      const parsed = JSON.parse(trimmed);
+      if (Array.isArray(parsed)) {
+        rawPairs = parsed
+          .filter(item => item && typeof item.name === 'string' && item.value !== undefined && item.value !== null)
+          .map(item => [item.name.trim(), String(item.value).trim()]);
+      } else if (parsed && typeof parsed === 'object') {
+        rawPairs = Object.entries(parsed)
+          .filter(([k, v]) => typeof k === 'string' && v !== undefined && v !== null)
+          .map(([k, v]) => [k.trim(), String(v).trim()]);
+      }
+    } catch {
+      rawPairs = [];
+    }
+  }
+
+  if (rawPairs.length === 0) {
+    const cleaned = trimmed
+      .replace(/^(?:cookie|set-cookie)\s*:\s*/i, '')
+      .replace(/[\r\n\t]+/g, ' ');
+    for (const part of cleaned.split(';')) {
+      const seg = part.trim();
+      if (!seg) continue;
+      const eqIdx = seg.indexOf('=');
+      if (eqIdx <= 0) continue;
+      const name = seg.slice(0, eqIdx).trim();
+      if (SET_COOKIE_ATTRS.has(name.toLowerCase())) continue;
+      let val = seg.slice(eqIdx + 1).trim();
+      if (val.length >= 2 && val.startsWith('"') && val.endsWith('"')) val = val.slice(1, -1);
+      rawPairs.push([name, val]);
+    }
+  }
+
+  const pairMap = new Map();
+  for (const [name, val] of rawPairs) {
+    if (/^[!#$%&'*+.^_`|~A-Za-z0-9-]+$/.test(name)) {
+      pairMap.set(name, val);
+    }
+  }
+
+  const matchedKeys = NETEASE_COOKIE_KEYS.filter(k => pairMap.has(k) && pairMap.get(k) !== '');
+  if (matchedKeys.length > 0) {
+    return {
+      cookie: matchedKeys.map(k => `${k}=${pairMap.get(k)}`).join('; '),
+      matchedKeys,
+      totalCount: pairMap.size
+    };
+  }
+
+  return { cookie: trimmed, matchedKeys: [], totalCount: pairMap.size };
+}
+
 function clearCredentialDrafts() {
   elements.cfgCookie.value = '';
   elements.cfgClearCookie.checked = false;
@@ -145,6 +212,22 @@ export function setupAdminListeners() {
     select.addEventListener('change', updateProviderFields);
   }
 
+  elements.cfgCookie?.addEventListener('input', () => {
+    const raw = elements.cfgCookie.value.trim();
+    if (!raw) {
+      elements.cfgCookieStatus.textContent = savedApi?.hasCookie ? '已配置（未验证登录状态）' : '未配置';
+      return;
+    }
+    const { matchedKeys, totalCount } = filterNeteaseCookie(raw);
+    if (matchedKeys.length > 0) {
+      const ignored = Math.max(0, totalCount - matchedKeys.length);
+      elements.cfgCookieStatus.textContent = `已识别有效字段：${matchedKeys.join(', ')}` +
+        (ignored > 0 ? `（保存时将自动过滤 ${ignored} 个无关字段）` : '');
+    } else {
+      elements.cfgCookieStatus.textContent = '未检测到 MUSIC_U 等网易云登录字段，请确认粘贴内容';
+    }
+  });
+
   elements.saveConfigBtn.addEventListener('click', async () => {
     if (!savedApi || elements.saveConfigBtn.disabled) return;
     const { searchProvider, downloadProvider, usesEnhanced, usesChksz } = providerSelection();
@@ -155,9 +238,10 @@ export function setupAdminListeners() {
     const api = { searchProvider, downloadProvider, preferLevel, preferBitrate };
     if (downloadProvider === 'enhanced') api.enableUnblockMatch = elements.cfgEnableUnblock.checked;
     if (usesEnhanced) {
-      const cookie = elements.cfgCookie.value.trim();
+      const rawCookie = elements.cfgCookie.value.trim();
+      const filteredCookie = rawCookie ? filterNeteaseCookie(rawCookie).cookie : '';
       const clearCookie = elements.cfgClearCookie.checked;
-      if (cookie && clearCookie) return showToast('不能同时替换和清除 Cookie，请重新选择。', 'error');
+      if (filteredCookie && clearCookie) return showToast('不能同时替换和清除 Cookie，请重新选择。', 'error');
       api.customApiUrl = elements.cfgCustomApi.value.trim();
       let origin;
       try {
@@ -165,10 +249,10 @@ export function setupAdminListeners() {
       } catch {
         return showToast('请使用可信 HTTPS 或本机回环地址，不含账号、密码、查询参数或片段。', 'error');
       }
-      if (savedApi.hasCookie && origin !== savedApi.origin && !cookie && !clearCookie) {
+      if (savedApi.hasCookie && origin !== savedApi.origin && !filteredCookie && !clearCookie) {
         return showToast('上游源已改变，请重新输入共享 Cookie 或勾选清除后保存。', 'error');
       }
-      if (cookie) api.cookie = cookie;
+      if (filteredCookie) api.cookie = filteredCookie;
       if (clearCookie) api.clearCookie = true;
     }
     if (usesChksz) {
