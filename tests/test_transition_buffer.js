@@ -26,8 +26,8 @@ async function testTransitionBuffer() {
 
   assert.equal(room.currentIndex, 1);
   assert.equal(room.anchorSeconds, 0);
-  assert.ok(room.anchorTimestamp >= beforeAdvance + 2400, 'anchorTimestamp should be ~2500ms in the future');
-  assert.ok(room.anchorTimestamp <= afterAdvance + 2600, 'anchorTimestamp upper bound');
+  assert.ok(room.anchorTimestamp >= beforeAdvance + 3800, 'anchorTimestamp should be ~4000ms in the future');
+  assert.ok(room.anchorTimestamp <= afterAdvance + 4200, 'anchorTimestamp upper bound');
 
   // 3. 验证在缓冲期内，getCurrentPlaybackSeconds 始终稳定返回 0
   const curSec = roomManager.getCurrentPlaybackSeconds(room);
@@ -77,14 +77,14 @@ async function testTransitionBuffer() {
   songStore.putAudio('2001', 1999000, { url: 'http://test.local/2001.flac', duration: 180, br: 1999000 });
   await roomManager.resolveSongAndAdvance(hiresRoom, 0);
   assert.equal(hiresRoom.waitingBuffer, true, 'Hi-Res room should start in waitingBuffer state');
-  assert.ok(hiresRoom.anchorTimestamp >= Date.now() + 5500, 'Hi-Res room default transition delay should be ~6000ms');
+  assert.ok(hiresRoom.anchorTimestamp >= Date.now() + 7500, 'Hi-Res room default transition delay should be ~8000ms');
 
-  // 主控就绪握手：客户端 canplay 上报就绪后，锚点时间应立即收敛至当前时间+250ms，并从 0 秒开播
+  // 主控就绪握手：客户端 canplay 上报就绪后，锚点时间应立即收敛至当前时间+500ms，并从 0 秒开播
   const readyBefore = Date.now();
   roomManager.confirmBufferReady(hiresRoom.id, 'song_hires_1', 'socket_owner');
   assert.equal(hiresRoom.waitingBuffer, false);
   assert.equal(hiresRoom.anchorSeconds, 0);
-  assert.ok(hiresRoom.anchorTimestamp >= readyBefore + 200 && hiresRoom.anchorTimestamp <= readyBefore + 600, 'anchorTimestamp snapped to now+250ms on buffer ready');
+  assert.ok(hiresRoom.anchorTimestamp >= readyBefore + 450 && hiresRoom.anchorTimestamp <= readyBefore + 700, 'anchorTimestamp snapped to now+500ms on buffer ready');
 
   // 9. 验证激进提前预取时序（方案4：Hi-Res 提前 50 秒，标准音质提前 25 秒）
   assert.equal(roomManager.getPrefetchLeadSeconds(hiresRoom, 200), 50, 'Hi-Res should aggressively prefetch 50s in advance');

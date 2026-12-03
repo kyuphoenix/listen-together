@@ -70,6 +70,8 @@ function resetSnapshot() {
   state.roomVersion = 0;
   state.roomState = null;
   state.myRole = 'member';
+  state.hasInitialRoomSync = false;
+  state.startedFromZeroLock = false;
   state.pendingSeekTime = 0;
   state.usingStreamProxy = false;
   state.failedUrls.clear();

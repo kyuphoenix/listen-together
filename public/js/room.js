@@ -274,6 +274,8 @@ export function renderRoomState(room) {
 
     if (audio.dataset.uid !== currentSong.uid) {
       console.log(`[Audio] Switching song to: ${currentSong.name}`);
+      const isInitialJoinSync = !state.hasInitialRoomSync;
+      state.hasInitialRoomSync = true;
       try {
         audio.pause();
         audio.currentTime = 0;
@@ -284,13 +286,17 @@ export function renderRoomState(room) {
       const now = getEstimatedServerTime();
       const isLeadIn = room.isPlaying && now < state.anchorTimestamp;
 
-      if (isLeadIn) {
-        state.pendingSeekTime = 0;
-      } else {
+      if (isInitialJoinSync && !isLeadIn) {
+        // 仅在首次刚加入房间时，根据服务端锚点对齐当前房间播放进度
+        state.startedFromZeroLock = false;
         const elapsed = Math.max(0, (now - (state.anchorTimestamp || now)) / 1000);
         state.pendingSeekTime = room.isPlaying
           ? Math.min((state.anchorSeconds || 0) + elapsed, currentSong.duration || Infinity)
           : (state.anchorSeconds || 0);
+      } else {
+        // 房间内任何形式的切歌、播完下一首、点歌起播，强制锁定从第 0 秒开始播放
+        state.startedFromZeroLock = true;
+        state.pendingSeekTime = 0;
       }
       state.lastSeekTimestamp = Date.now();
 
@@ -338,6 +344,8 @@ export function renderRoomState(room) {
     elements.playPauseBtn.textContent = room.isPlaying ? '⏸' : '▶';
     updateVinylAnimation(room.isPlaying && !isLeadIn && !audio.paused);
   } else {
+    state.hasInitialRoomSync = true;
+    state.startedFromZeroLock = false;
     elements.playerSongTitle.textContent = '暂无播放歌曲';
     elements.playerArtist.textContent = '请在右侧搜索并添加歌曲到歌单';
     elements.playerAlbum.textContent = '';

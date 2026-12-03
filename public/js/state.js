@@ -12,6 +12,8 @@ export const state = {
   audioUnlocked: false,
   isSeekingLocally: false,
   isDraggingProgress: false,
+  hasInitialRoomSync: false,
+  startedFromZeroLock: false,
   pendingSeekTime: 0,
   lastSeekTimestamp: 0,
   usingStreamProxy: false,

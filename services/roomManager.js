@@ -32,7 +32,8 @@ function levelToBitrate(level) {
 const PREFETCH_LEAD_SECONDS = 15;
 const URL_PRUNE_INTERVAL_TICKS = 3600;
 // 切歌/歌曲自然播完时，服务端向后预留的未来缓冲空白期（毫秒），确保全体客户端有充足时间缓冲起播而不跳变
-const SONG_TRANSITION_DELAY_MS = 2500;
+const SONG_TRANSITION_DELAY_MS = 4000;
+const HIRES_TRANSITION_DELAY_MS = 8000;
 
 /**
  * 房间数据管理与生命周期调度
@@ -801,7 +802,9 @@ class RoomManager {
     if (room.currentIndex === -1) {
       room.currentIndex = room.playlist.length - 1;
       room.anchorSeconds = 0;
-      room.anchorTimestamp = Date.now() + SONG_TRANSITION_DELAY_MS;
+      room.anchorTimestamp = Date.now() + 2500;
+      room.waitingBuffer = true;
+      room.bufferHandshakeUid = songItem.uid;
       room.isPlaying = true;
       room.lastUpdateTimestamp = Date.now();
     }
@@ -864,7 +867,8 @@ class RoomManager {
       room.anchorSeconds = 0;
       room.anchorTimestamp = Date.now();
       room.isPlaying = true;
-      await this.resolveSongAndAdvance(room, room.currentIndex);
+      const isHires = room.level === 'hires' || room.level === 'lossless' || (room.bitrate && room.bitrate >= 999000);
+      await this.resolveSongAndAdvance(room, room.currentIndex, { transitionDelay: isHires ? 6000 : 2500 });
     }
 
     if (!room.isTemporary) this.savePersistentRooms();
@@ -987,6 +991,11 @@ class RoomManager {
   /**
    * 异步切歌核心方法（带版本号竞态控制）
    */
+  getTransitionDelay(room) {
+    const isHiresOrLossless = room.level === 'hires' || room.level === 'lossless' || (room.bitrate && room.bitrate >= 999000);
+    return isHiresOrLossless ? HIRES_TRANSITION_DELAY_MS : SONG_TRANSITION_DELAY_MS;
+  }
+
   async resolveSongAndAdvance(room, targetIndex, { transitionDelay } = {}) {
     if (!room || targetIndex < 0 || targetIndex >= room.playlist.length) return;
 
@@ -1022,10 +1031,9 @@ class RoomManager {
       return;
     }
 
-    // 设置锚点：在直链成功解析并即将广播给客户端时，设定未来锚点留出缓冲空白期
-    // Hi-Res 与无损大文件默认赋予更充裕的缓冲时间，配合主控端就绪握手瞬时起播
-    const isHiresOrLossless = room.level === 'hires' || room.level === 'lossless' || (room.bitrate && room.bitrate >= 999000);
-    const delay = transitionDelay !== undefined ? transitionDelay : (isHiresOrLossless ? 6000 : SONG_TRANSITION_DELAY_MS);
+    // 设置锚点：在直链成功解析并即将广播给客户端时，设定未来锚点留出较充裕的缓冲空白期
+    // Hi-Res 与无损大文件默认赋予 8s 缓冲等待期，标准音质 4s，配合主控端就绪握手瞬时起播
+    const delay = transitionDelay !== undefined ? transitionDelay : this.getTransitionDelay(room);
     room.anchorSeconds = 0;
     room.anchorTimestamp = Date.now() + (delay > 0 ? delay : 0);
     room.waitingBuffer = true;
@@ -1063,8 +1071,8 @@ class RoomManager {
 
     room.waitingBuffer = false;
     room.anchorSeconds = 0;
-    // 预留 250ms 极短网络广播延迟，实现主控就绪后各端整齐在第 0 秒起播
-    room.anchorTimestamp = now + 250;
+    // 预留 500ms 网络广播延迟，实现主控就绪后各端整齐在第 0 秒起播
+    room.anchorTimestamp = now + 500;
     room.version++;
     room.lastUpdateTimestamp = now;
 
@@ -1524,9 +1532,11 @@ class RoomManager {
               const nextIndex = (room.currentIndex + 1) % room.playlist.length;
               this.resolveSongAndAdvance(room, nextIndex);
             } else {
-              // 单曲循环重播
+              // 单曲循环重播：同样留出充裕缓冲空白期并启用就绪握手
               room.anchorSeconds = 0;
-              room.anchorTimestamp = Date.now() + SONG_TRANSITION_DELAY_MS;
+              room.anchorTimestamp = Date.now() + this.getTransitionDelay(room);
+              room.waitingBuffer = true;
+              room.bufferHandshakeUid = currentSong.uid;
               room.version++;
               room.prefetch = null;
               if (this.io) {

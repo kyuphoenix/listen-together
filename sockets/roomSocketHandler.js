@@ -298,6 +298,7 @@ function setupRoomSocketHandlers(io, roomManager) {
           anchorTimestamp: room.anchorTimestamp,
           duration: currentSong?.duration,
           isPlaying: room.isPlaying,
+          isSeek: true,
           version: room.version,
           timestamp: Date.now()
         });
@@ -348,6 +349,7 @@ function setupRoomSocketHandlers(io, roomManager) {
           anchorTimestamp: room.anchorTimestamp,
           duration: currentSong?.duration,
           isPlaying: room.isPlaying,
+          isSeek: true,
           version: room.version,
           timestamp: Date.now()
         });

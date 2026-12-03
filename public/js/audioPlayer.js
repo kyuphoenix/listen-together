@@ -102,16 +102,18 @@ export function applyRefreshedSongUrl({ songUid, url } = {}) {
   const audio = elements.audioPlayer;
   state.usingStreamProxy = false;
 
-  // 根据当前客户端时钟精确计算目标起播秒数
-  const now = getEstimatedServerTime();
-  const anchor = state.anchorTimestamp || now;
-  const elapsed = Math.max(0, (now - anchor) / 1000);
-  const targetSeconds = (state.anchorSeconds || 0) + elapsed;
-  const songDuration = song.duration || Infinity;
-  const boundedTarget = Math.min(targetSeconds, songDuration);
-
-  // 记录待跳转位置，当音频就绪时立即对齐起播
-  state.pendingSeekTime = boundedTarget;
+  // 根据当前客户端时钟精确计算目标起播秒数（若本曲尚未出声且处于第0秒起播锁定，则依然从0秒开始）
+  if (state.startedFromZeroLock && audio.currentTime < 0.5) {
+    state.pendingSeekTime = 0;
+  } else {
+    const now = getEstimatedServerTime();
+    const anchor = state.anchorTimestamp || now;
+    const elapsed = Math.max(0, (now - anchor) / 1000);
+    const targetSeconds = (state.anchorSeconds || 0) + elapsed;
+    const songDuration = song.duration || Infinity;
+    const boundedTarget = Math.min(targetSeconds, songDuration);
+    state.pendingSeekTime = boundedTarget;
+  }
 
   audio.src = url;
   audio.load();
@@ -243,11 +245,8 @@ export function setupAudioPlayer() {
       const songDuration = state.roomState.currentSong?.duration || audio.duration || Infinity;
       const boundedTarget = Math.min(targetSeconds, songDuration);
 
-      // 避免 Hi-Res 大文件下载耗时较长导致首次开播强制跳过前奏：
-      // 当本地音频刚载入尚未出声（currentTime === 0），且理论目标处于前 12 秒缓冲窗口内，
-      // 保持在 0 秒起播，绝不截断前奏！
-      const isFreshSongStart = audio.currentTime === 0 && (!state.anchorSeconds || state.anchorSeconds === 0) && boundedTarget < 12;
-      const effectiveTarget = isFreshSongStart ? 0 : boundedTarget;
+      // 除了首次加入房间或管理员手动拉进度条之外，所有切歌/自动连播都必须严格从第 0 秒开始播放
+      const effectiveTarget = state.startedFromZeroLock ? 0 : boundedTarget;
 
       if (effectiveTarget > 0.3 && Math.abs(audio.currentTime - effectiveTarget) > 0.3) {
         console.log(`[Audio] Buffer ready, aligning to room anchor playhead: ${effectiveTarget.toFixed(2)}s`);
@@ -289,10 +288,14 @@ export function setupAudioPlayer() {
       const level = state.roomState?.level || (state.roomState?.bitrate >= 1999000 ? 'hires' : (state.roomState?.bitrate > 320000 ? 'lossless' : (state.roomState?.bitrate > 128000 ? 'exhigh' : 'standard')));
       const proxyUrl = currentSong.streamUrl || `/api/stream?id=${currentSong.id}&level=${level}&br=${state.roomState?.bitrate || 320000}`;
       
-      const now = getEstimatedServerTime();
-      const elapsed = Math.max(0, (now - (state.anchorTimestamp || now)) / 1000);
-      const targetSeconds = Math.min((state.anchorSeconds || 0) + elapsed, currentSong.duration || Infinity);
-      state.pendingSeekTime = targetSeconds;
+      if (state.startedFromZeroLock && audio.currentTime < 0.5) {
+        state.pendingSeekTime = 0;
+      } else {
+        const now = getEstimatedServerTime();
+        const elapsed = Math.max(0, (now - (state.anchorTimestamp || now)) / 1000);
+        const targetSeconds = Math.min((state.anchorSeconds || 0) + elapsed, currentSong.duration || Infinity);
+        state.pendingSeekTime = targetSeconds;
+      }
 
       audio.src = proxyUrl;
       audio.load();
@@ -620,7 +623,11 @@ export function handlePlaybackSync(syncData) {
     const isLeadIn = isPlaying && now < state.anchorTimestamp;
 
     if (isLeadIn) {
-      // 处于未来锚点缓冲等待窗口：保持 currentTime=0，等待倒计时触发起播
+      // 处于未来锚点缓冲等待窗口（含切歌/单曲循环）：保持 currentTime=0，等待倒计时触发起播
+      if (anchorSeconds === 0) {
+        state.startedFromZeroLock = true;
+        state.pendingSeekTime = 0;
+      }
       updateProgressBar(0, duration || currentSong.duration);
       updateVinylAnimation(false);
       elements.playPauseBtn.textContent = '⏸';
@@ -635,17 +642,22 @@ export function handlePlaybackSync(syncData) {
       return;
     }
 
+    // 管理员手动拉进度条：解除第 0 秒起播锁定，立即对齐到目标位置
+    if (syncData.isSeek) {
+      state.startedFromZeroLock = false;
+    }
+
     // 计算当前服务端理论锚点播放进度
     const nowServerSec = isPlaying
       ? state.anchorSeconds + Math.max(0, (now - state.anchorTimestamp) / 1000)
       : state.anchorSeconds;
 
-    if (isReady && isNotSeeking && seekCooldown) {
+    if (isReady && isNotSeeking && (syncData.isSeek || (seekCooldown && !state.startedFromZeroLock))) {
       const localTime = audio.currentTime;
       const drift = Math.abs(localTime - nowServerSec);
 
-      // 容差窗口设为 1.8 秒：在容差内本地音频自然平滑推进，超出才对齐
-      if (drift > 1.8) {
+      // 容差窗口设为 1.8 秒：在容差内本地音频自然平滑推进，超出才对齐（仅首次进房或管理员 Seek 触发）
+      if (syncData.isSeek || drift > 1.8) {
         console.log(`[Audio] Correcting drift: local=${localTime.toFixed(2)}s, anchorTarget=${nowServerSec.toFixed(2)}s, drift=${drift.toFixed(2)}s`);
         audio.currentTime = Math.min(nowServerSec, audio.duration || nowServerSec);
       }
