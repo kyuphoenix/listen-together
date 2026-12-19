@@ -14,6 +14,7 @@ import { renderPlaylist } from './playlist.js';
 import { saveJoinedRoom } from './localRooms.js';
 import { updateSearchCapabilities } from './search.js';
 import { loadSongLyrics, resetLyrics, toggleLyricsView, downloadCurrentLyrics } from './lyrics.js';
+import { updateCookiePoolBadge } from './cookiePool.js';
 
 export function joinRoom(roomId, password) {
   requireNickname(() => state.socket.emit('join_room', { roomId, password: password || undefined }));
@@ -232,6 +233,7 @@ export function renderRoomState(room) {
   }
 
   elements.playlistCount.textContent = room.playlist.length;
+  updateCookiePoolBadge(room.cookiePoolCount || 0, room.cookiePoolValidCount || 0);
 
   const currentSong = room.currentSong;
   const audio = elements.audioPlayer;

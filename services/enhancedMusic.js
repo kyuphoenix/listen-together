@@ -4,7 +4,7 @@ const { audioRecord, albumRecord, albumListRecords, artistListRecords, lyricReco
 // An empty customApiUrl selects the local SDK. A remote server receives only fixed POST routes.
 const routes = { cloudsearch: 'cloudsearch', song_url: 'song/url', song_url_v1: 'song/url/v1', song_url_match: 'song/url/match',
   lyric: 'lyric', playlist_detail: 'playlist/detail', playlist_track_all: 'playlist/track/all', album: 'album',
-  song_detail: 'song/detail', artist_top_song: 'artist/top/song' };
+  song_detail: 'song/detail', artist_top_song: 'artist/top/song', login_status: 'login/status' };
 let lastTimestamp = 0;
 let configInitialized = false;
 
@@ -37,11 +37,39 @@ async function call(cfg, operation, params) {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload), redirect: 'error', signal: AbortSignal.timeout(12000)
     });
-    if (!response.ok) throw new Error('上游请求失败');
+    if (!response.ok) {
+      const err = new Error('上游请求失败');
+      err.statusCode = response.status;
+      throw err;
+    }
     body = await response.json();
   }
-  if (!body || (body.code !== undefined && Number(body.code) !== 200)) throw new Error('上游业务请求失败');
+  if (!body || (body.code !== undefined && Number(body.code) !== 200)) {
+    const err = new Error('上游业务请求失败');
+    if (body?.code !== undefined) err.bizCode = Number(body.code);
+    throw err;
+  }
   return body;
+}
+
+async function loginStatus(cfg) {
+  const body = await call(cfg, 'login_status', {});
+  const data = body?.data || body;
+  const bizCode = data?.code !== undefined ? Number(data.code) : 200;
+  const account = data?.account;
+  const profile = data?.profile;
+  if (bizCode !== 200 || !account || !profile || account.anonimousUser) {
+    const err = new Error('Cookie 无效或已过期，未检测到有效登录账号');
+    err.bizCode = bizCode !== 200 ? bizCode : 301;
+    throw err;
+  }
+  return {
+    accountId: String(account.id ?? profile.userId ?? ''),
+    nickname: String(profile.nickname || account.userName || '网易云用户'),
+    avatarUrl: publicUrl(profile.avatarUrl || '', cfg.chkszApiKey) || '',
+    vipType: Number(profile.vipType ?? account.vipType ?? 0),
+    signature: String(profile.signature || '')
+  };
 }
 
 async function search(cfg, keywords, limit, offset, type = 'song') {
@@ -100,19 +128,29 @@ async function songUrl(cfg, id, br) {
     ? br.toLowerCase()
     : (br > 999000 ? 'hires' : (br <= 128000 ? 'standard' : br <= 320000 ? 'exhigh' : 'lossless'));
   
+  let lastErr = null;
   // 所有音质等级统一使用现代专属 song_url_v1 接口（支持 standard, exhigh, lossless, hires 等）
   try {
     body = await call(cfg, 'song_url_v1', { id, level });
-  } catch {
+  } catch (err) {
+    lastErr = err;
     // 仅当 v1 请求发生异常时（如老旧自建镜像缺少 v1 路由），降级尝试经典 song_url
     try {
       body = await call(cfg, 'song_url', { id, br, level });
-    } catch { /* public outer link below */ }
+    } catch (fallbackErr) {
+      lastErr = fallbackErr || lastErr;
+    }
   }
 
   const data = body?.data?.[0];
   if (data?.url) return audioRecord(data, cfg.chkszApiKey);
-  if (body && cfg.enableUnblockMatch !== false) {
+  if (data?.code === 301 || data?.code === 401 || lastErr?.bizCode === 301 || lastErr?.statusCode === 401) {
+    const authErr = new Error('Cookie 登录态已失效或过期');
+    authErr.bizCode = data?.code || lastErr?.bizCode || 301;
+    authErr.statusCode = lastErr?.statusCode;
+    throw authErr;
+  }
+  if (body && cfg.enableUnblockMatch !== false && !cfg.skipUnblockMatch) {
     let match;
     try { match = await call(cfg, 'song_url_match', { id }); } catch { /* ignore */ }
     const matchedUrl = match?.data || match?.proxyUrl;
@@ -120,7 +158,11 @@ async function songUrl(cfg, id, br) {
       return { ...audioRecord({ url: matchedUrl }, cfg.chkszApiKey), isMatched: true };
     }
   }
-  throw new Error('当前歌曲暂无可用播放源或需要VIP/无版权');
+  const failErr = new Error('当前歌曲暂无可用播放源或需要VIP/无版权');
+  if (lastErr?.bizCode !== undefined) failErr.bizCode = lastErr.bizCode;
+  if (lastErr?.statusCode !== undefined) failErr.statusCode = lastErr.statusCode;
+  if (data?.code !== undefined) failErr.dataCode = Number(data.code);
+  throw failErr;
 }
 
 async function artistTopSongs(cfg, id) {
@@ -129,4 +171,4 @@ async function artistTopSongs(cfg, id) {
   return { songs };
 }
 
-module.exports = { search, lyrics, playlist, playlistTracks, album, songDetail, songUrl, artistTopSongs };
+module.exports = { search, lyrics, playlist, playlistTracks, album, songDetail, songUrl, artistTopSongs, loginStatus };

@@ -157,6 +157,53 @@ class DatabaseService {
     this.stmtPruneSongUrls = this.db.prepare('DELETE FROM song_urls WHERE resolved_at < ?');
     this.stmtClearSongs = this.db.prepare('DELETE FROM songs');
     this.stmtClearSongUrls = this.db.prepare('DELETE FROM song_urls');
+
+    // 4. 房间专属 Cookie 池表（仅持久化长期房间的贡献 Cookie，不对外回显原值）
+    this.db.exec(`
+      CREATE TABLE IF NOT EXISTS room_cookies (
+        id TEXT PRIMARY KEY,
+        room_id TEXT NOT NULL,
+        user_id TEXT NOT NULL,
+        contributor_name TEXT NOT NULL DEFAULT '',
+        account_id TEXT NOT NULL DEFAULT '',
+        nickname TEXT NOT NULL DEFAULT '',
+        avatar_url TEXT NOT NULL DEFAULT '',
+        vip_type INTEGER NOT NULL DEFAULT 0,
+        cookie TEXT NOT NULL,
+        is_valid INTEGER NOT NULL DEFAULT 1,
+        invalid_reason TEXT NOT NULL DEFAULT '',
+        last_checked_at INTEGER NOT NULL DEFAULT 0,
+        last_used_at INTEGER NOT NULL DEFAULT 0,
+        created_at INTEGER NOT NULL,
+        UNIQUE(room_id, user_id)
+      );
+      CREATE INDEX IF NOT EXISTS idx_room_cookies_room_id ON room_cookies(room_id);
+    `);
+    this.stmtSelectRoomCookies = this.db.prepare('SELECT * FROM room_cookies WHERE room_id = ? ORDER BY created_at ASC');
+    this.stmtUpsertRoomCookie = this.db.prepare(`
+      INSERT INTO room_cookies (
+        id, room_id, user_id, contributor_name, account_id, nickname, avatar_url,
+        vip_type, cookie, is_valid, invalid_reason, last_checked_at, last_used_at, created_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(room_id, user_id) DO UPDATE SET
+        id = excluded.id,
+        contributor_name = excluded.contributor_name,
+        account_id = excluded.account_id,
+        nickname = excluded.nickname,
+        avatar_url = excluded.avatar_url,
+        vip_type = excluded.vip_type,
+        cookie = excluded.cookie,
+        is_valid = excluded.is_valid,
+        invalid_reason = excluded.invalid_reason,
+        last_checked_at = excluded.last_checked_at,
+        last_used_at = excluded.last_used_at
+    `);
+    this.stmtUpdateRoomCookieStatus = this.db.prepare(`
+      UPDATE room_cookies SET is_valid = ?, invalid_reason = ?, last_checked_at = ?, last_used_at = ?
+      WHERE id = ? AND room_id = ?
+    `);
+    this.stmtDeleteRoomCookie = this.db.prepare('DELETE FROM room_cookies WHERE id = ? AND room_id = ?');
+    this.stmtDeleteAllRoomCookies = this.db.prepare('DELETE FROM room_cookies WHERE room_id = ?');
   }
 
   // ================= 房间存储相关方法 =================
@@ -472,6 +519,72 @@ class DatabaseService {
       this.stmtClearSongs.run();
     } catch (e) {
       console.error('[DatabaseService] Failed to clear songs:', e.message);
+    }
+  }
+
+  getRoomCookies(roomId) {
+    try {
+      return this.stmtSelectRoomCookies.all(roomId).map(row => ({
+        id: row.id,
+        roomId: row.room_id,
+        userId: row.user_id,
+        contributorName: row.contributor_name || '',
+        accountId: row.account_id || '',
+        nickname: row.nickname || '',
+        avatarUrl: row.avatar_url || '',
+        vipType: Number(row.vip_type || 0),
+        cookie: row.cookie,
+        isValid: Boolean(row.is_valid),
+        invalidReason: row.invalid_reason || '',
+        lastCheckedAt: Number(row.last_checked_at || 0),
+        lastUsedAt: Number(row.last_used_at || 0),
+        createdAt: Number(row.created_at || 0)
+      }));
+    } catch (e) {
+      console.error('[DatabaseService] Failed to load room cookies:', e.message);
+      return [];
+    }
+  }
+
+  upsertRoomCookie(entry) {
+    try {
+      this.stmtUpsertRoomCookie.run(
+        entry.id, entry.roomId, entry.userId, entry.contributorName || '',
+        entry.accountId || '', entry.nickname || '', entry.avatarUrl || '',
+        Number(entry.vipType || 0), entry.cookie, entry.isValid ? 1 : 0,
+        entry.invalidReason || '', Number(entry.lastCheckedAt || 0),
+        Number(entry.lastUsedAt || 0), Number(entry.createdAt || Date.now())
+      );
+    } catch (e) {
+      console.error('[DatabaseService] Failed to save room cookie:', e.message);
+    }
+  }
+
+  updateRoomCookieStatus(entry) {
+    try {
+      this.stmtUpdateRoomCookieStatus.run(
+        entry.isValid ? 1 : 0, entry.invalidReason || '',
+        Number(entry.lastCheckedAt || 0), Number(entry.lastUsedAt || 0),
+        entry.id, entry.roomId
+      );
+    } catch (e) {
+      console.error('[DatabaseService] Failed to update room cookie status:', e.message);
+    }
+  }
+
+  deleteRoomCookie(roomId, cookieId) {
+    try {
+      this.stmtDeleteRoomCookie.run(cookieId, roomId);
+    } catch (e) {
+      console.error('[DatabaseService] Failed to delete room cookie:', e.message);
+    }
+  }
+
+  deleteAllRoomCookies(roomId) {
+    try {
+      this.stmtDeleteAllRoomCookies.run(roomId);
+    } catch (e) {
+      console.error('[DatabaseService] Failed to clear room cookies:', e.message);
     }
   }
 

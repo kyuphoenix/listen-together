@@ -72,20 +72,51 @@ class NeteaseService {
     }
   }
 
+  // 校验用户贡献的网易云 Cookie 并解析账号信息卡片（仅使用 EnhancedAPI login_status，不返回敏感原文给其他用户）
+  async verifyCookieAccount(rawCookie) {
+    try {
+      const normalized = configService.normalizeCookie(rawCookie);
+      if (!normalized) {
+        return { success: false, message: '请输入有效的网易云 Cookie' };
+      }
+      const cfg = { ...this.getApiConfig(), cookie: normalized };
+      const account = await enhanced.loginStatus(cfg);
+      return { success: true, cookie: normalized, account };
+    } catch (error) {
+      const isConfigErr = error?.name === 'ConfigValidationError';
+      return {
+        success: false,
+        bizCode: error?.bizCode,
+        message: isConfigErr ? error.message : (error?.bizCode === 301 || error?.bizCode === 401
+          ? 'Cookie 无效或已过期，请重新登录网易云音乐后复制'
+          : 'Cookie 验证失败，请检查网络或上游 API 配置')
+      };
+    }
+  }
+
   // 乐观缓存：命中就直接下发，不校验时效；force 跳过快取，用于直链失效后的重新解析。
   async getSongUrl(songId, br, options = {}) {
     if (!validId(songId)) return { success: false, message: '歌曲 ID 无效' };
     try {
-      const cfg = this.getApiConfig();
+      const baseCfg = this.getApiConfig();
+      const cfg = options.cookieOverride
+        ? { ...baseCfg, cookie: options.cookieOverride, ...(options.skipUnblockMatch ? { skipUnblockMatch: true } : {}) }
+        : baseCfg;
       const { level, bitrate } = normalizeBitrateAndLevel(br ?? cfg.preferLevel ?? cfg.preferBitrate ?? 320000);
-      if (!options.force) {
+      if (!options.force && !options.skipCache) {
         const cached = songStore.getAudio(songId, bitrate);
         if (cached?.url) return { success: true, ...cached, cached: true };
       }
       const result = await provider(cfg.downloadProvider).songUrl(cfg, songId, bitrate);
-      if (result?.url) songStore.putAudio(songId, bitrate, result);
+      if (result?.url && !options.skipCache) songStore.putAudio(songId, bitrate, result);
       return { success: true, ...result };
-    } catch (error) { return failure(error, '获取播放地址失败，请检查音乐服务配置或稍后重试'); }
+    } catch (error) {
+      return {
+        ...failure(error, '获取播放地址失败，请检查音乐服务配置或稍后重试'),
+        ...(error?.bizCode !== undefined ? { bizCode: error.bizCode } : {}),
+        ...(error?.statusCode !== undefined ? { statusCode: error.statusCode } : {})
+      };
+    }
   }
 
   async getLyrics(id) {

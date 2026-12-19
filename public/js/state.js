@@ -231,6 +231,16 @@ export const elements = {
   voteApproveBtn: document.getElementById('voteApproveBtn'),
   voteRejectBtn: document.getElementById('voteRejectBtn'),
 
+  // 房间 Cookie 池模态框
+  openCookiePoolBtn: document.getElementById('openCookiePoolBtn'),
+  cookiePoolCountLabel: document.getElementById('cookiePoolCountLabel'),
+  cookiePoolModal: document.getElementById('cookiePoolModal'),
+  closeCookiePoolModalBtn: document.getElementById('closeCookiePoolModalBtn'),
+  cookiePoolList: document.getElementById('cookiePoolList'),
+  roomCookieInput: document.getElementById('roomCookieInput'),
+  verifyRoomCookieBtn: document.getElementById('verifyRoomCookieBtn'),
+  cookieVerifyPreview: document.getElementById('cookieVerifyPreview'),
+
   // 管理后台视图
   adminView: document.getElementById('adminView'),
   adminLoginBox: document.getElementById('adminLoginBox'),

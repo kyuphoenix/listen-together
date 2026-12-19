@@ -1,11 +1,24 @@
 const express = require('express');
+const crypto = require('crypto');
 const http = require('http');
 const https = require('https');
 const router = express.Router();
 const neteaseService = require('../services/neteaseApi');
 const roomManager = require('../services/roomManager');
 const songStore = require('../services/songStore');
+const guests = require('../services/guestService');
 const { parseImportInput, ImportInputError } = require('../services/musicLink');
+
+// 短期暂存待用户确认贡献的 Cookie 验证令牌（严格绑定 roomId 与 userId，5 分钟过期，不对外暴露原文）
+const pendingCookieVerifications = new Map();
+const COOKIE_VERIFY_TTL_MS = 5 * 60 * 1000;
+
+function prunePendingCookies() {
+  const now = Date.now();
+  for (const [token, item] of pendingCookieVerifications.entries()) {
+    if (!item || item.expiresAt <= now) pendingCookieVerifications.delete(token);
+  }
+}
 
 // 公开房间列表
 router.get('/rooms', (req, res) => {
@@ -35,6 +48,93 @@ router.get('/room/:id', (req, res) => {
     return res.status(404).json({ success: false, message: '找不到该房间', code: 'ROOM_NOT_FOUND' });
   }
   res.json({ success: true, state: { id: room.id, name: room.name, hasPassword: room.hasPassword, isTemporary: room.isTemporary } });
+});
+
+// 房间专属 Cookie 池接口：严格按房间隔离，仅返回脱敏元信息，永不下发 Cookie 原文
+router.get('/room/:id/cookies', (req, res) => {
+  res.set('Cache-Control', 'no-store');
+  const guest = guests.fromCookie(req.headers.cookie);
+  if (!guest) return res.status(401).json({ success: false, message: '会话已失效，请刷新页面' });
+  const room = roomManager.getRoom(req.params.id);
+  if (!room) return res.status(404).json({ success: false, message: '找不到该房间' });
+  return res.json({
+    success: true,
+    ...roomManager.getCookiePoolSummary(room),
+    cookies: roomManager.getPublicCookiePool(room, guest.id)
+  });
+});
+
+router.post('/room/:id/cookies/verify', async (req, res) => {
+  res.set('Cache-Control', 'no-store');
+  const guest = guests.fromCookie(req.headers.cookie);
+  if (!guest) return res.status(401).json({ success: false, message: '会话已失效，请刷新页面' });
+  const room = roomManager.getRoom(req.params.id);
+  if (!room) return res.status(404).json({ success: false, message: '找不到该房间' });
+  const rawCookie = typeof req.body?.cookie === 'string' ? req.body.cookie : '';
+  if (!rawCookie.trim()) return res.status(400).json({ success: false, message: '请先粘贴网易云音乐 Cookie' });
+
+  const result = await neteaseService.verifyCookieAccount(rawCookie);
+  if (!result.success) {
+    return res.status(400).json({ success: false, message: result.message || 'Cookie 无效或已过期' });
+  }
+
+  prunePendingCookies();
+  const verifyToken = crypto.randomBytes(24).toString('base64url');
+  pendingCookieVerifications.set(verifyToken, {
+    roomId: room.id,
+    userId: guest.id,
+    cookie: result.cookie,
+    account: result.account,
+    expiresAt: Date.now() + COOKIE_VERIFY_TTL_MS
+  });
+
+  return res.json({
+    success: true,
+    verifyToken,
+    account: result.account
+  });
+});
+
+router.post('/room/:id/cookies/confirm', (req, res) => {
+  res.set('Cache-Control', 'no-store');
+  const guest = guests.fromCookie(req.headers.cookie);
+  if (!guest) return res.status(401).json({ success: false, message: '会话已失效，请刷新页面' });
+  const room = roomManager.getRoom(req.params.id);
+  if (!room) return res.status(404).json({ success: false, message: '找不到该房间' });
+
+  const verifyToken = typeof req.body?.verifyToken === 'string' ? req.body.verifyToken.trim() : '';
+  prunePendingCookies();
+  const pending = pendingCookieVerifications.get(verifyToken);
+  if (!pending || pending.roomId !== room.id || pending.userId !== guest.id) {
+    return res.status(400).json({ success: false, message: '验证凭证已过期或无效，请重新检测 Cookie' });
+  }
+  pendingCookieVerifications.delete(verifyToken);
+
+  roomManager.upsertRoomCookie(room.id, guest.id, guest.username || '房内听友', pending.account, pending.cookie);
+  return res.json({
+    success: true,
+    ...roomManager.getCookiePoolSummary(room),
+    cookies: roomManager.getPublicCookiePool(room, guest.id)
+  });
+});
+
+router.delete('/room/:id/cookies/:cookieId', (req, res) => {
+  res.set('Cache-Control', 'no-store');
+  const guest = guests.fromCookie(req.headers.cookie);
+  if (!guest) return res.status(401).json({ success: false, message: '会话已失效，请刷新页面' });
+  const room = roomManager.getRoom(req.params.id);
+  if (!room) return res.status(404).json({ success: false, message: '找不到该房间' });
+
+  try {
+    roomManager.removeRoomCookie(room.id, req.params.cookieId, guest.id);
+    return res.json({
+      success: true,
+      ...roomManager.getCookiePoolSummary(room),
+      cookies: roomManager.getPublicCookiePool(room, guest.id)
+    });
+  } catch (err) {
+    return res.status(err.statusCode || 400).json({ success: false, message: err.message });
+  }
 });
 
 // 音乐搜索接口

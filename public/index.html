@@ -123,6 +123,7 @@
         </div>
         <div class="room-actions">
           <button id="openMembersBtn" class="btn btn-outline btn-sm">👥 成员与权限 (<span id="memberCountLabel">1</span>)</button>
+          <button id="openCookiePoolBtn" class="btn btn-outline btn-sm" title="查看或贡献仅限本房间使用的网易云 Cookie">🍪 Cookie 池 (<span id="cookiePoolCountLabel">0</span>)</button>
           <button id="openSettingsBtn" class="btn btn-outline btn-sm hidden">⚙️ 房间设置</button>
           <button id="deleteRoomTopBtn" class="btn btn-outline btn-sm hidden" style="color:#ef4444;border-color:rgba(239,68,68,0.4);" title="彻底删除房间">🗑️ 删除房间</button>
           <button id="showRecoveryBtn" class="btn btn-outline btn-sm hidden">查看私有恢复码</button>
@@ -573,7 +574,38 @@
       </div>
     </div>
 
-    <!-- 弹窗 5：音频均衡器模态框 (Master, Left, Right 3组均衡器) -->
+    <!-- 弹窗 5：房间专属 Cookie 池模态框 -->
+    <div id="cookiePoolModal" class="modal-overlay hidden">
+      <div class="modal-card glass-card cookie-pool-modal-card">
+        <div class="modal-header">
+          <h3>🍪 房间 Cookie 池</h3>
+          <button class="modal-close-btn" id="closeCookiePoolModalBtn" title="关闭弹窗">✕</button>
+        </div>
+        <div class="modal-body">
+          <p class="modal-desc" style="margin-bottom: 12px;">
+            每个成员都可以贡献自己的网易云账号 Cookie，仅限当前房间轮换解析直链使用；其他人无法查看 Cookie 原文，你可随时移除。
+          </p>
+          <div class="cookie-pool-section">
+            <h4 class="cookie-section-title">已加入的 Cookie</h4>
+            <div id="cookiePoolList" class="cookie-pool-list">
+              <div class="empty-hint" style="padding: 16px 0;">当前房间暂无已贡献的 Cookie</div>
+            </div>
+          </div>
+          <div class="cookie-pool-section cookie-contribute-box">
+            <h4 class="cookie-section-title">贡献我的网易云 Cookie</h4>
+            <div class="form-group" style="margin-bottom: 10px;">
+              <input type="password" id="roomCookieInput" autocomplete="off" spellcheck="false"
+                placeholder="可直接粘贴浏览器完整 Cookie（或 JSON 格式）">
+              <small class="form-hint">系统会先检测有效性并解析账号信息，经你确认后才会加入本房间 Cookie 池。</small>
+            </div>
+            <button type="button" id="verifyRoomCookieBtn" class="btn btn-primary btn-sm">🔍 检测并预览账号</button>
+            <div id="cookieVerifyPreview" class="cookie-verify-preview hidden"></div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- 弹窗 6：音频均衡器模态框 (Master, Left, Right 3组均衡器) -->
     <div id="eqModal" class="modal-overlay hidden">
       <div class="modal-card glass-card eq-modal-card">
         <div class="modal-header">

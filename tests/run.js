@@ -9,7 +9,7 @@ const offline = [
   'test_passwords_and_deletion', 'test_roles_and_rooms', 'test_voting_and_playmode', 'test_server',
   'test_architectural_enhancements', 'test_local_rooms_and_server_storage',
   'test_guest_rooms', 'test_upstream_cookie', 'test_music_providers', 'test_playlist_import', 'test_song_cache',
-  'test_transition_buffer', 'test_lyrics', 'test_equalizer'
+  'test_transition_buffer', 'test_lyrics', 'test_equalizer', 'test_room_cookie_pool'
 ];
 const live = process.argv[2] === '--live';
 const selected = live ? ['test_music_live'] : process.argv.slice(2);

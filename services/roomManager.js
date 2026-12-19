@@ -109,7 +109,9 @@ class RoomManager {
           passwordHash: r.passwordHash || null,
           hasPassword: Boolean(r.passwordHash),
           version: r.version || 1,
-          savedState: r.savedState || null
+          savedState: r.savedState || null,
+          cookiePool: db.getRoomCookies(r.id),
+          cookiePoolCursor: 0
         };
         this.rooms.set(room.id, room);
       }
@@ -260,17 +262,141 @@ class RoomManager {
     return Number(item.duration) > 0 ? Number(item.duration) : 0;
   }
 
+  getCookiePoolSummary(room) {
+    const pool = Array.isArray(room?.cookiePool) ? room.cookiePool : [];
+    return {
+      totalCount: pool.length,
+      validCount: pool.filter(c => c.isValid).length
+    };
+  }
+
+  getPublicCookiePool(room, viewerUserId = null) {
+    const pool = Array.isArray(room?.cookiePool) ? room.cookiePool : [];
+    return pool.map(entry => ({
+      id: entry.id,
+      contributorName: entry.contributorName || '房内听友',
+      isMine: Boolean(viewerUserId && entry.userId === viewerUserId),
+      accountId: entry.accountId || '',
+      nickname: entry.nickname || '网易云用户',
+      avatarUrl: entry.avatarUrl || '',
+      vipType: Number(entry.vipType || 0),
+      isValid: Boolean(entry.isValid),
+      invalidReason: entry.invalidReason || '',
+      lastCheckedAt: Number(entry.lastCheckedAt || 0),
+      lastUsedAt: Number(entry.lastUsedAt || 0),
+      createdAt: Number(entry.createdAt || 0)
+    }));
+  }
+
+  emitCookiePoolUpdated(room) {
+    if (!room || !this.io) return;
+    this.io.to(`room:${room.id}`).emit('room_cookies_updated', {
+      roomId: room.id,
+      ...this.getCookiePoolSummary(room)
+    });
+  }
+
+  upsertRoomCookie(roomId, userId, username, account, cookie) {
+    const room = this.getRoom(roomId);
+    if (!room) throw new Error('房间不存在');
+    if (!userId || !cookie) throw new Error('参数无效');
+    if (!Array.isArray(room.cookiePool)) room.cookiePool = [];
+    const now = Date.now();
+    const existingIdx = room.cookiePool.findIndex(c => c.userId === userId);
+    const entry = {
+      id: existingIdx >= 0 ? room.cookiePool[existingIdx].id : `ck_${crypto.randomUUID()}`,
+      roomId: room.id,
+      userId,
+      contributorName: username || '房内听友',
+      accountId: String(account?.accountId || ''),
+      nickname: String(account?.nickname || '网易云用户'),
+      avatarUrl: String(account?.avatarUrl || ''),
+      vipType: Number(account?.vipType || 0),
+      cookie,
+      isValid: true,
+      invalidReason: '',
+      lastCheckedAt: now,
+      lastUsedAt: 0,
+      createdAt: existingIdx >= 0 ? room.cookiePool[existingIdx].createdAt : now
+    };
+    if (existingIdx >= 0) room.cookiePool[existingIdx] = entry;
+    else room.cookiePool.push(entry);
+    if (!room.isTemporary) db.upsertRoomCookie(entry);
+    this.emitCookiePoolUpdated(room);
+    return entry;
+  }
+
+  removeRoomCookie(roomId, cookieId, callerUserId) {
+    const room = this.getRoom(roomId);
+    if (!room) throw new Error('房间不存在');
+    if (!Array.isArray(room.cookiePool)) return false;
+    const idx = room.cookiePool.findIndex(c => c.id === cookieId);
+    if (idx === -1) throw new Error('未找到对应的 Cookie 记录');
+    const entry = room.cookiePool[idx];
+    if (entry.userId !== callerUserId) {
+      const err = new Error('权限不足：只能移除自己贡献的 Cookie');
+      err.statusCode = 403;
+      throw err;
+    }
+    room.cookiePool.splice(idx, 1);
+    if (room.cookiePoolCursor >= room.cookiePool.length) room.cookiePoolCursor = 0;
+    if (!room.isTemporary) db.deleteRoomCookie(room.id, cookieId);
+    this.emitCookiePoolUpdated(room);
+    return true;
+  }
+
+  markRoomCookieInvalid(room, entry, reason) {
+    if (!room || !entry) return;
+    entry.isValid = false;
+    entry.invalidReason = reason || '直链解析失败，Cookie 可能已失效';
+    entry.lastCheckedAt = Date.now();
+    if (!room.isTemporary) db.updateRoomCookieStatus(entry);
+    this.emitCookiePoolUpdated(room);
+  }
+
   /**
-   * 解析单曲直链：优先用已预取的结果，其次交给带全局缓存的 neteaseService。
+   * 解析单曲直链：
+   * 1. 若房间有专属有效 Cookie 池，按轮询顺序使用房间 Cookie 解析；失效自动标记并切换下一个。
+   * 2. 若无房间 Cookie 或全部失效，回退至全局缓存与服务端共享配置。
    * force=true 时跳过快取，用于直链失效后的重新解析。
    */
   async resolveSongAudio(room, song, { force = false } = {}) {
     const bitrate = room.bitrate || 320000;
     const level = room.level || bitrateToLevel(bitrate);
-    if (!force) {
-      if (room.prefetch?.songUid === song.uid && room.prefetch.url) {
-        return { url: room.prefetch.url, cached: true };
+    if (!force && room.prefetch?.songUid === song.uid && room.prefetch.url) {
+      return { url: room.prefetch.url, cached: true };
+    }
+
+    const pool = Array.isArray(room.cookiePool) ? room.cookiePool : [];
+    const validEntries = pool.filter(c => c.isValid && c.cookie);
+    if (validEntries.length > 0) {
+      const startCursor = (room.cookiePoolCursor || 0) % validEntries.length;
+      room.cookiePoolCursor = (startCursor + 1) % validEntries.length;
+
+      for (let i = 0; i < validEntries.length; i++) {
+        const entry = validEntries[(startCursor + i) % validEntries.length];
+        if (!entry.isValid) continue;
+        const result = await neteaseService.getSongUrl(song.id, level, {
+          force: true,
+          skipCache: true,
+          skipUnblockMatch: true,
+          cookieOverride: entry.cookie
+        });
+        const now = Date.now();
+        entry.lastUsedAt = now;
+        if (result?.success && result?.url) {
+          entry.lastCheckedAt = now;
+          if (!room.isTemporary) db.updateRoomCookieStatus(entry);
+          return { ...result, usedCookieId: entry.id };
+        }
+        const reason = (result?.bizCode === 301 || result?.bizCode === 401 || result?.statusCode === 401)
+          ? `登录态已失效或过期 (code ${result.bizCode || result.statusCode})`
+          : (result?.message || '使用该 Cookie 解析直链失败');
+        this.markRoomCookieInvalid(room, entry, reason);
       }
+    }
+
+    if (!force) {
       // 所有房间共享同一份缓存：同一首歌在有效期内直接复用，不再请求上游。
       const cached = songStore.getAudio(song.id, bitrate);
       if (cached?.url) return { ...cached, cached: true };
@@ -293,17 +419,27 @@ class RoomManager {
     const level = room.level || bitrateToLevel(bitrate);
     let url = room.prefetch?.songUid === song.uid ? room.prefetch.url : '';
     if (!url) {
-      const cached = songStore.getAudio(song.id, bitrate);
-      if (cached?.url) {
-        url = cached.url;
-      } else {
+      const hasValidRoomCookies = Array.isArray(room.cookiePool) && room.cookiePool.some(c => c.isValid && c.cookie);
+      if (hasValidRoomCookies) {
         room.prefetchInflight = song.uid;
         try {
-          const result = await neteaseService.getSongUrl(song.id, level);
-          if (result?.url) songStore.putAudio(song.id, bitrate, result);
+          const result = await this.resolveSongAudio(room, song, { force: true });
           url = result?.url || '';
         } catch { /* 预取失败不阻塞播放，切歌时会再解析 */ }
         finally { room.prefetchInflight = null; }
+      } else {
+        const cached = songStore.getAudio(song.id, bitrate);
+        if (cached?.url) {
+          url = cached.url;
+        } else {
+          room.prefetchInflight = song.uid;
+          try {
+            const result = await neteaseService.getSongUrl(song.id, level);
+            if (result?.url) songStore.putAudio(song.id, bitrate, result);
+            url = result?.url || '';
+          } catch { /* 预取失败不阻塞播放，切歌时会再解析 */ }
+          finally { room.prefetchInflight = null; }
+        }
       }
     }
     if (!url || this.rooms.get(room.id) !== room) return null;
@@ -353,7 +489,9 @@ class RoomManager {
       bitrate, // 房间播放音质码率
       passwordHash, // SHA-256 密码哈希（不持久化明文密码）
       hasPassword, // 是否需要密码（公开属性）
-      savedState: null // 普通房间全员离线保存状态
+      savedState: null, // 普通房间全员离线保存状态
+      cookiePool: [], // 房间专属 Cookie 贡献池（严格隔离，仅本房间使用）
+      cookiePoolCursor: 0 // Cookie 池轮询游标
     };
 
     this.rooms.set(id, room);
@@ -740,6 +878,8 @@ class RoomManager {
       isPlaying: room.isPlaying,
       loopMode: room.loopMode || 'list',
       voteThreshold: room.voteThreshold ?? 50,
+      cookiePoolCount: this.getCookiePoolSummary(room).totalCount,
+      cookiePoolValidCount: this.getCookiePoolSummary(room).validCount,
       activeVote: room.activeVote ? {
         voteId: room.activeVote.id,
         type: room.activeVote.type,
@@ -1400,11 +1540,13 @@ class RoomManager {
     }
 
     this.rooms.delete(room.id);
+    if (Array.isArray(room.cookiePool)) room.cookiePool = [];
     this.deletedRoomIds.add(room.id);
     if (this.deletedRoomIds.size > 2000) {
       const first = this.deletedRoomIds.values().next().value;
       this.deletedRoomIds.delete(first);
     }
+    db.deleteAllRoomCookies(room.id);
     db.deletePersistentRoom(room.id);
     this.savePersistentRooms();
     console.log(`[RoomManager] Room ${room.id} deleted. Total deleted tracked: ${this.deletedRoomIds.size}`);

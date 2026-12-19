@@ -9,6 +9,7 @@ import { setupAdminListeners, checkAdminAuth } from './admin.js';
 import { removeJoinedRoom, removeCreatedRoom } from './localRooms.js';
 import { applyGuest, editNickname, initializeGuest, setupGuestListeners } from './guest.js';
 import { forgetRecoveryCode, receiveRecoveryCode, setupRecoveryListeners, updateRecoveryButton } from './recovery.js';
+import { setupCookiePoolListeners, handleRoomCookiesUpdated, resetCookiePoolModal } from './cookiePool.js';
 
 let publicReady;
 let pendingPasswordRoomId = null;
@@ -26,6 +27,7 @@ async function initPublic() {
   setupRoomListeners();
   setupSearchListeners();
   setupImportListeners();
+  setupCookiePoolListeners();
 }
 
 async function handleRoute() {
@@ -84,6 +86,7 @@ function resetSnapshot() {
   elements.roomSettingsModal.classList.add('hidden');
   elements.membersModal.classList.add('hidden');
   resetVoteModal();
+  resetCookiePoolModal();
   if (elements.importDialog?.open) elements.importDialog.close();
   elements.autoplayBanner?.classList?.add('hidden');
   updateRecoveryButton();
@@ -145,6 +148,7 @@ function setupSocketListeners() {
   socket.on('playback_sync', handlePlaybackSync);
   socket.on('song_url_refreshed', applyRefreshedSongUrl);
   socket.on('song_url_prefetched', applyPrefetchedSongUrl);
+  socket.on('room_cookies_updated', handleRoomCookiesUpdated);
   socket.on('rooms_updated', renderActiveRooms);
   socket.on('song_changed', ({ currentSong }) => showToast(`🎵 开始播放：《${currentSong.name}》`));
   socket.on('vote_started', handleVoteStarted);
